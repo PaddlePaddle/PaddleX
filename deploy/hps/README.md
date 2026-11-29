@@ -21,6 +21,8 @@ comments: true
 
 如需了解如何使用构建好的镜像与打包好的 SDK 启动服务器和调用服务，可参考 [PaddleX 服务化部署指南](https://paddlepaddle.github.io/PaddleX/latest/pipeline_deploy/serving.html)。
 
+在 NVIDIA GPU 上为 PaddleOCR-VL 1.8 HPS 单独启动 VLM 时，可在 `paddlex_genai_server --backend_config` 读取的 YAML 中设置 `api-server-count: 2`。两个 vLLM HTTP 前端共享同一个推理引擎。PaddleOCR 的 HPS Compose 已应用此配置。
+
 ## PaddleOCR-VL 1.8 接入 vLLM 0.33.0
 
 如果为 HPS 单独部署 vLLM 0.33.0 作为 VLM 后端，请把以下配置放在 **VLM 服务**的 `paddlex_genai_server --backend_config` YAML 文件中，而不是 HPS 的 `pipeline_config.yaml`：

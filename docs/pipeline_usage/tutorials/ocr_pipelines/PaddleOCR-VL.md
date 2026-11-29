@@ -790,7 +790,7 @@ docker run \
 
 #### 3.1.2 通过 PaddleX CLI 启动
 
-对 NVIDIA CUDA 上的 `PaddleOCR-VL-1.8-0.9B`，PaddleX 默认使用 4 GiB KV cache、`max-num-batched-tokens: 32768` 和两个 vLLM HTTP 前端。两个前端共享推理引擎，并不加载两份模型。可通过 `--backend_config` 覆盖，例如设 `api-server-count: 1` 改用单前端。KV 预算不是 VLM 总显存上限；若希望让 vLLM 按显存比例自动分配 KV cache，请在 YAML 中指定 `gpu-memory-utilization`，不同时指定 `kv-cache-memory-bytes`。
+对 NVIDIA CUDA 上的 `PaddleOCR-VL-1.8-0.9B`，PaddleX 默认使用 4 GiB KV cache、`max-num-batched-tokens: 32768` 和一个 vLLM HTTP 前端。为 HPS 单独启动 VLM 时，可在传给 `--backend_config` 的 YAML 中设置 `api-server-count: 2`，让两个 HTTP 前端共享推理引擎。KV 预算只是 VLM 显存开销的一部分。若希望让 vLLM 按显存比例自动分配 KV cache，请在 YAML 中只指定 `gpu-memory-utilization` 来设置显存预算。
 
 PaddleOCR-VL 1.8 的版面检测默认 `SubModules.LayoutDetection.batch_size: 4`。HPS SDK 的 `client/batch_client.py` 向 `/layout-parsing` 提交单页图片时，默认最多同时发出 160 个请求，可通过 `--concurrency` 调整。这是批量客户端参数，不是 HPS 网关并发上限。
 

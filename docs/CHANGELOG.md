@@ -17,7 +17,7 @@ comments: true
 
 #### PaddleOCR-VL 1.8 部署默认值
 
-在 NVIDIA CUDA 上通过 vLLM 启动 `PaddleOCR-VL-1.8-0.9B` 时，默认每 GPU 固定分配 4 GiB KV cache，并启动两个共享推理引擎的 HTTP 前端。权重和运行时开销另占显存，8 GB GPU 或同卡共部署可能在启动时显存不足。大显存 GPU 也默认使用 4 GiB KV cache，可通过 `--backend_config` 调整。显存紧张时可调低 `kv-cache-memory-bytes`，或只配置 `gpu-memory-utilization` 以按比例确定 KV 预算。可独立将 `api-server-count` 设为 `1`。[部署配置说明](./pipeline_usage/tutorials/ocr_pipelines/PaddleOCR-VL.md#312-通过-paddlex-cli-启动)
+在 NVIDIA CUDA 上通过 vLLM 启动 `PaddleOCR-VL-1.8-0.9B` 时，默认每 GPU 固定分配 4 GiB KV cache，并启动一个 HTTP 前端。为 HPS 部署 VLM 时，可在 `--backend_config` 中设置 `api-server-count: 2`，由两个 HTTP 前端共享推理引擎。权重和运行时开销另占显存，8 GB GPU 或同卡共部署可能在启动时显存不足。大显存 GPU 也默认使用 4 GiB KV cache，可通过 `--backend_config` 调整。显存紧张时可调低 `kv-cache-memory-bytes`，或只配置 `gpu-memory-utilization` 以按比例确定 KV 预算。[部署配置说明](./pipeline_usage/tutorials/ocr_pipelines/PaddleOCR-VL.md#312-通过-paddlex-cli-启动)
 
 ### PaddleX v3.3.0(10.16/2025)
 

@@ -808,7 +808,7 @@ docker run \
 
 #### 3.1.2 Starting Through PaddleX CLI
 
-For `PaddleOCR-VL-1.8-0.9B` on NVIDIA CUDA, PaddleX defaults to a 4 GiB KV cache, `max-num-batched-tokens: 32768`, and two vLLM HTTP frontends. The frontends share the inference engine; they do not load separate copies of the model. Use `--backend_config` to override these settings, for example `api-server-count: 1` for a single frontend. The cache budget is not a limit on total VLM GPU memory. To let vLLM size the cache by GPU memory utilization instead, specify `gpu-memory-utilization` without `kv-cache-memory-bytes` in the YAML file.
+For `PaddleOCR-VL-1.8-0.9B` on NVIDIA CUDA, PaddleX defaults to a 4 GiB KV cache, `max-num-batched-tokens: 32768`, and one vLLM HTTP frontend. When running a separate VLM server for HPS, set `api-server-count: 2` in the YAML file passed to `--backend_config` to run two HTTP frontends that share the inference engine. The KV cache accounts for only part of the VLM's GPU memory usage. To let vLLM size the cache by GPU memory utilization, specify `gpu-memory-utilization` alone as the memory budget in the YAML file.
 
 The default layout detection setting for PaddleOCR-VL 1.8 is `SubModules.LayoutDetection.batch_size: 4`. The HPS SDK's `client/batch_client.py` sends one image per request to `/layout-parsing`, with up to 160 concurrent requests by default. Use `--concurrency` to override this client setting; it is not a gateway limit.
 

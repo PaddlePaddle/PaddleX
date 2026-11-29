@@ -17,7 +17,7 @@ comments: true
 
 #### PaddleOCR-VL 1.8 deployment defaults
 
-On NVIDIA CUDA, the vLLM server for `PaddleOCR-VL-1.8-0.9B` defaults to a fixed 4 GiB KV cache per GPU and two HTTP frontends that share the inference engine. Model weights and runtime allocations use additional GPU memory, so startup can run out of memory on 8 GB GPUs or GPUs shared with other workloads. GPUs with more memory also default to a 4 GiB KV cache. Use `--backend_config` to change the budget. On memory-constrained GPUs, lower `kv-cache-memory-bytes` or specify `gpu-memory-utilization` alone to size the cache by GPU memory utilization. Set `api-server-count` to `1` to use a single frontend. [Deployment configuration](./pipeline_usage/tutorials/ocr_pipelines/PaddleOCR-VL.en.md#312-starting-through-paddlex-cli)
+On NVIDIA CUDA, the vLLM server for `PaddleOCR-VL-1.8-0.9B` defaults to a fixed 4 GiB KV cache per GPU and one HTTP frontend. For an HPS deployment, set `api-server-count: 2` in `--backend_config` to run two HTTP frontends that share the inference engine. Model weights and runtime allocations use additional GPU memory, so startup can run out of memory on 8 GB GPUs or GPUs shared with other workloads. GPUs with more memory also default to a 4 GiB KV cache. Use `--backend_config` to change the budget. On memory-constrained GPUs, lower `kv-cache-memory-bytes` or specify `gpu-memory-utilization` alone to size the cache by GPU memory utilization. [Deployment configuration](./pipeline_usage/tutorials/ocr_pipelines/PaddleOCR-VL.en.md#312-starting-through-paddlex-cli)
 
 ### PaddleX v3.3.0 (October 16, 2025)
 

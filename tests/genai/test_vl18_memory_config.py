@@ -55,7 +55,7 @@ def test_vl18_changes_only_nvidia_vllm_defaults(monkeypatch, cuda, xpu):
             {
                 "kv-cache-memory-bytes": 4 << 30,
                 "max-num-batched-tokens": 32768,
-                "api-server-count": 2,
+                "api-server-count": 1,
             }
         )
     assert config.get_config("vllm") == expected
@@ -96,6 +96,6 @@ def test_explicit_vllm_token_budget_overrides_default():
 def test_explicit_vllm_frontend_count_overrides_default():
     utils = load_config_module("utils")
     config = utils.merge_vllm_backend_config(
-        {"api-server-count": 2}, {"api_server_count": 1}
+        {"api-server-count": 1}, {"api_server_count": 2}
     )
-    assert utils.backend_config_to_args(config) == ["--api-server-count", "1"]
+    assert utils.backend_config_to_args(config) == ["--api-server-count", "2"]

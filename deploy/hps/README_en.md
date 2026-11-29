@@ -23,6 +23,8 @@ This  document  mainly introduces how to set up a high stability serving environ
 
 To learn how to start the server and invoke services using the built images and packaged SDK, please refer to the [PaddleX Serving Guide](https://paddlepaddle.github.io/PaddleX/latest/en/pipeline_deploy/serving.html) for detailed instructions.
 
+When running a separate VLM server for PaddleOCR-VL 1.8 HPS on an NVIDIA GPU, set `api-server-count: 2` in the YAML file passed to `paddlex_genai_server --backend_config`. Both vLLM HTTP frontends share one inference engine. The PaddleOCR HPS Compose setup already applies this setting.
+
 ## Using vLLM 0.33.0 with PaddleOCR-VL 1.8 HPS
 
 If you deploy vLLM 0.33.0 separately as the VLM backend for HPS, put these settings in the YAML file passed to **the VLM server** through `paddlex_genai_server --backend_config`, not in the HPS `pipeline_config.yaml`:
