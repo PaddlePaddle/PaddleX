@@ -14,7 +14,6 @@
 
 """Model bundle discovery, validation, and instance-scoped loading."""
 
-import hashlib
 import json
 import os
 import pathlib
@@ -22,6 +21,7 @@ import shutil
 import tarfile
 import tempfile
 import threading
+import zlib
 
 from filelock import FileLock, Timeout
 from requests import RequestException
@@ -38,7 +38,6 @@ BUNDLE_URL = (
     "https://paddle-model-ecology.bj.bcebos.com/paddlex/PaddleX3.0/doc_postprocess/"
     f"{BUNDLE_NAME}.tar.gz"
 )
-BUNDLE_SHA256 = "ee04367b724cae6bff928ea6cedcfd2516931132942646aaf336be004b182192"
 
 # family directory -> (model file stem pattern, auxiliary files required)
 HEADING_FAMILIES = ("headings", "parents", "spans", "graph")
@@ -144,6 +143,7 @@ def _extract_official_bundle(archive, destination):
                 or name.parts[0] != BUNDLE_NAME
                 or ".." in name.parts
                 or not (entry.isdir() or entry.isfile())
+                or (entry.isfile() and name.suffix not in (".json", ".safetensors"))
             ):
                 raise ModelBundleError(
                     f"Unexpected entry in the official bundle: {name}"
@@ -167,23 +167,25 @@ def download_official_bundle():
                 return root
             # Preserve incomplete or user-managed content already at the default path.
             if root.exists() or root.is_symlink():
-                root = root.with_name(f"models-{BUNDLE_SHA256[:12]}")
+                root = root.with_name(BUNDLE_NAME)
                 if root.exists() or root.is_symlink():
                     return check(root)
             with tempfile.TemporaryDirectory(dir=root.parent) as workdir:
                 temporary = pathlib.Path(workdir)
                 archive = temporary / f"{BUNDLE_NAME}.tar.gz"
                 download(BUNDLE_URL, str(archive), print_progress=False)
-                digest = hashlib.sha256()
-                with archive.open("rb") as stream:
-                    for data in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(data)
-                if digest.hexdigest() != BUNDLE_SHA256:
-                    raise ModelBundleError("SHA-256 mismatch for the official bundle")
                 _extract_official_bundle(archive, temporary)
                 check(temporary / BUNDLE_NAME).rename(root)
             return root
-    except (OSError, RequestException, Timeout, ValueError, tarfile.TarError) as error:
+    except (
+        EOFError,
+        OSError,
+        RequestException,
+        Timeout,
+        ValueError,
+        tarfile.TarError,
+        zlib.error,
+    ) as error:
         raise ModelBundleError(
             f"Unable to install the official VL-1.8 post-processing bundle: {error}"
         ) from error

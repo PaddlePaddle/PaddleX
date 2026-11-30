@@ -20,7 +20,6 @@ import concurrent.futures
 import difflib
 import functools
 import gc
-import hashlib
 import importlib
 import importlib.util
 import json
@@ -852,22 +851,24 @@ class TestPaddleOCRVLIntegration:
         assert cfg["use_doc_postprocess"] is None
         assert cfg["doc_postprocess_device"] == "cpu"
 
-    def test_official_bundle_download_is_verified_and_shared(self, tmp_path, monkeypatch):
+    def test_official_bundle_rejects_truncated_archive_and_shares_cache(
+        self, tmp_path, monkeypatch
+    ):
         source = _create_dummy_joblib_bundle(tmp_path / "joblib")
         bundle = _export_dummy_portable_bundle(source, tmp_path / "portable")
         archive = tmp_path / "official.tar.gz"
         with tarfile.open(archive, "w:gz") as package:
             package.add(bundle, arcname=models.BUNDLE_NAME)
-        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         cache = tmp_path / "cache" / "models"
         monkeypatch.setattr(models, "DEFAULT_DIR", cache)
-        monkeypatch.setattr(models, "BUNDLE_SHA256", expected)
 
-        def download_corrupt(url, destination, **kwargs):
-            Path(destination).write_bytes(b"incomplete archive")
+        archive_data = archive.read_bytes()
 
-        monkeypatch.setattr(models, "download", download_corrupt)
-        with pytest.raises(ModelBundleError, match="SHA-256"):
+        def download_truncated(url, destination, **kwargs):
+            Path(destination).write_bytes(archive_data[: len(archive_data) // 2])
+
+        monkeypatch.setattr(models, "download", download_truncated)
+        with pytest.raises(ModelBundleError, match="Unable to install"):
             models.download_official_bundle()
         assert not cache.exists()
 
