@@ -20,6 +20,7 @@ import concurrent.futures
 import difflib
 import functools
 import gc
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -28,6 +29,7 @@ import os
 import random
 import shutil
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -850,11 +852,75 @@ class TestPaddleOCRVLIntegration:
         assert cfg["use_doc_postprocess"] is None
         assert cfg["doc_postprocess_device"] == "cpu"
 
+    def test_official_bundle_download_is_verified_and_shared(self, tmp_path, monkeypatch):
+        source = _create_dummy_joblib_bundle(tmp_path / "joblib")
+        bundle = _export_dummy_portable_bundle(source, tmp_path / "portable")
+        archive = tmp_path / "official.tar.gz"
+        with tarfile.open(archive, "w:gz") as package:
+            package.add(bundle, arcname=models.BUNDLE_NAME)
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        cache = tmp_path / "cache" / "models"
+        monkeypatch.setattr(models, "DEFAULT_DIR", cache)
+        monkeypatch.setattr(models, "BUNDLE_SHA256", expected)
+
+        def download_corrupt(url, destination, **kwargs):
+            Path(destination).write_bytes(b"incomplete archive")
+
+        monkeypatch.setattr(models, "download", download_corrupt)
+        with pytest.raises(ModelBundleError, match="SHA-256"):
+            models.download_official_bundle()
+        assert not cache.exists()
+
+        downloads = []
+
+        def download_bundle(url, destination, **kwargs):
+            downloads.append(url)
+            shutil.copyfile(archive, destination)
+
+        monkeypatch.setattr(models, "download", download_bundle)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            paths = list(pool.map(lambda _: models.download_official_bundle(), range(3)))
+        assert paths == [cache] * 3
+        assert downloads == [models.BUNDLE_URL]
+        assert models.check(cache) == cache
+
+    def test_official_bundle_download_only_for_unconfigured_vl18(
+        self, tmp_path, monkeypatch
+    ):
+        source = _create_dummy_joblib_bundle(tmp_path / "joblib")
+        bundle = _export_dummy_portable_bundle(source, tmp_path / "portable")
+        monkeypatch.setattr(models, "DEFAULT_DIR", tmp_path / "empty_cache")
+        monkeypatch.delenv(models.ENV_VAR, raising=False)
+        monkeypatch.delenv(models.ALT_ENV_VAR, raising=False)
+        calls = []
+
+        def download_bundle():
+            calls.append("download")
+            return bundle
+
+        monkeypatch.setattr(models, "download_official_bundle", download_bundle)
+        for name, extra, active in (
+            ("PaddleOCR-VL-1.6", {}, False),
+            ("PaddleOCR-VL-1.8", {"use_doc_postprocess": False}, False),
+            ("PaddleOCR-VL-1.8", {"doc_postprocess_models_dir": tmp_path / "local"}, False),
+            ("PaddleOCR-VL-1.8", {}, True),
+        ):
+            pipeline = _PaddleOCRVLPipeline(
+                {"pipeline_name": name, "use_doc_postprocess": None, **extra},
+                initial_predictor=False,
+            )
+            try:
+                assert pipeline._doc_postprocess_ready() is active
+            finally:
+                pipeline.close()
+        assert calls == ["download"]
+
     def test_restructure_pages_fallbacks_and_explicit_errors(self, tmp_path):
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = None
         pipeline.doc_postprocess_models_dir = str(tmp_path / "missing_models")
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -892,6 +958,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = None
         pipeline.doc_postprocess_models_dir = str(tmp_path)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocess_warned = False
 
         fake_doc = DocPostprocessResult(
@@ -1025,6 +1092,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1073,6 +1141,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(tmp_path)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocess_warned = False
         called = False
 
@@ -1272,6 +1341,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1461,6 +1531,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1597,6 +1668,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1665,15 +1737,14 @@ class TestPaddleOCRVLIntegration:
             / "paddlex"
             / "inference"
             / "serving"
-            / "basic_serving"
-            / "_pipeline_apps"
-            / "paddleocr_vl.py"
+            / "app_shared"
+            / "document_export.py"
         )
         tree = ast.parse(app_path.read_text(encoding="utf-8"))
         filter_node = next(
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "_filter_markdown_images"
+            if isinstance(n, ast.FunctionDef) and n.name == "filter_paddleocr_vl_markdown_images"
         )
         ns = {"Any": object}
         exec(
@@ -1682,7 +1753,7 @@ class TestPaddleOCRVLIntegration:
             ),
             ns,
         )
-        filter_fn = ns["_filter_markdown_images"]
+        filter_fn = ns["filter_paddleocr_vl_markdown_images"]
 
         try:
             for concat_flag in (True, False):
@@ -1821,6 +1892,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1876,6 +1948,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -1974,6 +2047,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -2048,6 +2122,7 @@ class TestPaddleOCRVLIntegration:
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
         pipeline.doc_postprocess_device = "cpu"
+        pipeline._download_doc_postprocess_models = False
         pipeline._doc_postprocessor = None
         pipeline._doc_postprocess_warned = False
 
@@ -2107,15 +2182,14 @@ class TestPaddleOCRVLIntegration:
             / "paddlex"
             / "inference"
             / "serving"
-            / "basic_serving"
-            / "_pipeline_apps"
-            / "paddleocr_vl.py"
+            / "app_shared"
+            / "document_export.py"
         )
         tree = ast.parse(app_path.read_text(encoding="utf-8"))
         filter_node = next(
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "_filter_markdown_images"
+            if isinstance(n, ast.FunctionDef) and n.name == "filter_paddleocr_vl_markdown_images"
         )
         ns = {"Any": object}
         exec(
@@ -2124,7 +2198,7 @@ class TestPaddleOCRVLIntegration:
             ),
             ns,
         )
-        filter_fn = ns["_filter_markdown_images"]
+        filter_fn = ns["filter_paddleocr_vl_markdown_images"]
 
         try:
             for concat_flag in (True, False):

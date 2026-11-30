@@ -17,8 +17,8 @@ use_chart_recognition: False
 use_seal_recognition: False
 format_block_content: False
 merge_layout_blocks: True
-# Multi-page document post-processing: null auto-enables when model bundle is present;
-# set true to require models or false to disable.
+# With null, load the bundle on first multi-page restructuring and fall back if unavailable.
+# Set true to require the bundle or false to disable document post-processing.
 use_doc_postprocess: null
 doc_postprocess_models_dir: null
 doc_postprocess_device: "cpu"

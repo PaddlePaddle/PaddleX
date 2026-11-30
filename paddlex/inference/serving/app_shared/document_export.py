@@ -61,6 +61,20 @@ def _decode_image_value(value: str) -> PILImage:
     return serving_utils.image_bytes_to_image(raw)
 
 
+def filter_paddleocr_vl_markdown_images(
+    images_map: Any, result: Any, markdown_text: str = ""
+) -> Any:
+    """Filter suppressed images while preserving paths still used in the Markdown."""
+    dropped = getattr(result, "_dropped_markdown_image_paths", None)
+    if not images_map or not dropped:
+        return images_map
+    return {
+        path: image
+        for path, image in images_map.items()
+        if path not in dropped or path in markdown_text
+    }
+
+
 def refill_paddleocr_vl_images_from_markdown(
     result: Any, markdown_images: Optional[Dict[str, str]]
 ) -> None:

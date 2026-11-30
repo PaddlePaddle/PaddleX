@@ -202,8 +202,13 @@ class DocPostprocessor:
         device="cpu",
         num_threads=None,
         config=None,
+        *,
+        download_models=False,
     ):
-        self.models_dir = models.find_models_dir(models_dir)
+        local_models = models.configured_models_dir(models_dir)
+        self.models_dir = local_models or models.DEFAULT_DIR
+        self._download_models = download_models and local_models is None
+        self._retry_model_download_at = 0.0
         self.device, self.gpu_index = _parse_device(device)
         self.num_threads = (
             _default_threads() if num_threads is None else max(1, int(num_threads))
@@ -233,13 +238,28 @@ class DocPostprocessor:
         """True when the model bundle at ``self.models_dir`` is complete."""
         return not models.problems(self.models_dir)
 
+    def ensure_models(self, *, retry_download=False):
+        """Validate the local bundle and prepare the official cache when enabled."""
+        with self._lock:
+            if self.available():
+                return self.models_dir
+            if self._download_models and (
+                retry_download or time.monotonic() >= self._retry_model_download_at
+            ):
+                try:
+                    self.models_dir = models.download_official_bundle()
+                except models.ModelBundleError:
+                    self._retry_model_download_at = time.monotonic() + 60
+                    raise
+            return models.check(self.models_dir)
+
     def warmup(self):
         """Validate models and warm up the engine."""
         self._ensure_engine()
 
     def _ensure_store(self):
         if self._model_store is None:
-            models.check(self.models_dir)
+            self.ensure_models(retry_download=True)
             settings = models.read_bundle(self.models_dir)
             self._default_fold = settings.get("default_fold", 0)
             self._model_store = models.ModelStore(self.models_dir, device=self.device)

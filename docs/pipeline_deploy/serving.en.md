@@ -276,6 +276,8 @@ Find the high-stability serving SDK corresponding to the pipeline in the table b
 
 For manual packaging, please refer to [the `hps` project documentation](https://github.com/PaddlePaddle/PaddleX/blob/{{PADDLEX_GITHUB_REF}}/deploy/hps/README_en.md#2-pipeline-material-packaging).
 
+For a multi-page document in PaddleOCR-VL-1.8, call `/restructure-pages` or set `restructurePages: true` in the `/layout-parsing` request, with `mergeTables` and `relevelTitles` enabled. The pipeline downloads the post-processing bundle from BOS when first needed. For offline HPS deployment, download and extract the [bundle](https://paddle-model-ecology.bj.bcebos.com/paddlex/PaddleX3.0/doc_postprocess/PaddleOCR-VL-1.8-doc-postprocess-models.tar.gz), mount the extracted directory, and set `PADDLEX_DOC_POSTPROCESS_MODELS` to the directory containing `bundle.json` inside the container.
+
 ### 2.2 Adjust Configurations
 
 The `server/pipeline_config.yaml` file of the the high-stability serving SDK is the pipeline configuration file. Users can modify this file to set the model directory to use, etc.

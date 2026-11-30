@@ -14,17 +14,31 @@
 
 """Model bundle discovery, validation, and instance-scoped loading."""
 
+import hashlib
 import json
 import os
 import pathlib
+import shutil
+import tarfile
+import tempfile
 import threading
 
+from filelock import FileLock, Timeout
+from requests import RequestException
+
 from .....utils.cache import CACHE_DIR
+from .....utils.download import download
 from .portable_trees import load_portable_package
 
 ENV_VAR = "PADDLEX_DOC_POSTPROCESS_MODELS"
 ALT_ENV_VAR = "PADDLEOCR_DOC_POSTPROCESS_MODELS"
 DEFAULT_DIR = pathlib.Path(CACHE_DIR) / "doc_postprocess" / "models"
+BUNDLE_NAME = "PaddleOCR-VL-1.8-doc-postprocess-models"
+BUNDLE_URL = (
+    "https://paddle-model-ecology.bj.bcebos.com/paddlex/PaddleX3.0/doc_postprocess/"
+    f"{BUNDLE_NAME}.tar.gz"
+)
+BUNDLE_SHA256 = "ee04367b724cae6bff928ea6cedcfd2516931132942646aaf336be004b182192"
 
 # family directory -> (model file stem pattern, auxiliary files required)
 HEADING_FAMILIES = ("headings", "parents", "spans", "graph")
@@ -44,15 +58,15 @@ class ModelBundleError(RuntimeError):
     """The post-processing model bundle is missing or incomplete."""
 
 
+def configured_models_dir(models_dir=None):
+    """Return the configured local bundle directory, if any."""
+    path = models_dir or os.environ.get(ENV_VAR) or os.environ.get(ALT_ENV_VAR)
+    return pathlib.Path(path).expanduser() if path else None
+
+
 def find_models_dir(models_dir=None):
     """Resolve the model bundle directory (it may not exist yet)."""
-    if models_dir:
-        return pathlib.Path(models_dir).expanduser()
-    if os.environ.get(ENV_VAR):
-        return pathlib.Path(os.environ[ENV_VAR]).expanduser()
-    if os.environ.get(ALT_ENV_VAR):
-        return pathlib.Path(os.environ[ALT_ENV_VAR]).expanduser()
-    return DEFAULT_DIR
+    return configured_models_dir(models_dir) or DEFAULT_DIR
 
 
 def read_bundle(root):
@@ -76,7 +90,10 @@ def problems(root):
     root = pathlib.Path(root)
     if not root.is_dir():
         return [f"model directory {root} does not exist"]
-    fold = read_bundle(root)["default_fold"]
+    try:
+        fold = read_bundle(root)["default_fold"]
+    except (OSError, TypeError, ValueError) as error:
+        return [f"invalid bundle.json in {root}: {error}"]
     missing = []
     for family, (_, required) in FAMILIES.items():
         directory = root / family
@@ -115,6 +132,61 @@ def check(root):
             "to a model bundle directory, or disable the feature with use_doc_postprocess=False."
         )
     return pathlib.Path(root)
+
+
+def _extract_official_bundle(archive, destination):
+    with tarfile.open(archive, "r:gz") as package:
+        for entry in package:
+            name = pathlib.PurePosixPath(entry.name)
+            if (
+                name.is_absolute()
+                or not name.parts
+                or name.parts[0] != BUNDLE_NAME
+                or ".." in name.parts
+                or not (entry.isdir() or entry.isfile())
+            ):
+                raise ModelBundleError(
+                    f"Unexpected entry in the official bundle: {name}"
+                )
+            path = destination.joinpath(*name.parts)
+            if entry.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with package.extractfile(entry) as source, path.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+
+
+def download_official_bundle():
+    """Install the official VL-1.8 portable bundle into the PaddleX cache."""
+    root = DEFAULT_DIR
+    try:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(root.parent / ".models.lock"), timeout=60):
+            if not problems(root):
+                return root
+            # Preserve incomplete or user-managed content already at the default path.
+            if root.exists() or root.is_symlink():
+                root = root.with_name(f"models-{BUNDLE_SHA256[:12]}")
+                if root.exists() or root.is_symlink():
+                    return check(root)
+            with tempfile.TemporaryDirectory(dir=root.parent) as workdir:
+                temporary = pathlib.Path(workdir)
+                archive = temporary / f"{BUNDLE_NAME}.tar.gz"
+                download(BUNDLE_URL, str(archive), print_progress=False)
+                digest = hashlib.sha256()
+                with archive.open("rb") as stream:
+                    for data in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(data)
+                if digest.hexdigest() != BUNDLE_SHA256:
+                    raise ModelBundleError("SHA-256 mismatch for the official bundle")
+                _extract_official_bundle(archive, temporary)
+                check(temporary / BUNDLE_NAME).rename(root)
+            return root
+    except (OSError, RequestException, Timeout, ValueError, tarfile.TarError) as error:
+        raise ModelBundleError(
+            f"Unable to install the official VL-1.8 post-processing bundle: {error}"
+        ) from error
 
 
 class ModelStore:

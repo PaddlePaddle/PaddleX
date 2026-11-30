@@ -238,6 +238,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
         self.use_doc_postprocess = config.get("use_doc_postprocess", False)
         self.doc_postprocess_models_dir = config.get("doc_postprocess_models_dir", None)
         self.doc_postprocess_device = config.get("doc_postprocess_device", "cpu")
+        self._download_doc_postprocess_models = (
+            config.get("pipeline_name") == "PaddleOCR-VL-1.8"
+        )
         self._doc_postprocessor = None
         self._doc_postprocess_warned = False
 
@@ -1584,6 +1587,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             self._doc_postprocessor = DocPostprocessor(
                 models_dir=self.doc_postprocess_models_dir,
                 device=self.doc_postprocess_device,
+                download_models=self._download_doc_postprocess_models,
             )
         return self._doc_postprocessor
 
@@ -1596,20 +1600,22 @@ class _PaddleOCRVLPipeline(BasePipeline):
         processor = self._get_doc_postprocessor()
         if processor.available():
             return True
-        if requested is True:
-            from .doc_postprocess.models import check
 
-            check(processor.models_dir)
-        if not self._doc_postprocess_warned:
-            logging.warning(
-                "Document post-processing models were not found in %s; "
-                "multi-page results fall back to basic PaddleX restructuring. "
-                "Set `doc_postprocess_models_dir` or PADDLEX_DOC_POSTPROCESS_MODELS "
-                "to enable it, or set `use_doc_postprocess=False` to silence this warning.",
-                processor.models_dir,
-            )
-            self._doc_postprocess_warned = True
-        return False
+        from .doc_postprocess.models import ModelBundleError
+
+        try:
+            processor.ensure_models(retry_download=requested is True)
+        except ModelBundleError as error:
+            if requested is True:
+                raise
+            if not self._doc_postprocess_warned:
+                logging.warning(
+                    "Multi-page results fall back to basic PaddleX restructuring: %s",
+                    error,
+                )
+                self._doc_postprocess_warned = True
+            return False
+        return True
 
     def _build_postprocessed_page_results(self, res_list, document):
         """Convert post-processed document pages back into per-page PaddleOCRVLResult items."""

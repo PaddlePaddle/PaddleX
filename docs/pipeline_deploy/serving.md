@@ -276,6 +276,8 @@ paddlex --serve --pipeline image_classification --use_hpip
 
 如需手动打包可参考 [`hps` 项目文档](https://github.com/PaddlePaddle/PaddleX/blob/{{PADDLEX_GITHUB_REF}}/deploy/hps/README.md#2-产线物料打包)。
 
+使用 PaddleOCR-VL-1.8 处理多页文档时，调用 `/restructure-pages`，或在 `/layout-parsing` 请求中设置 `restructurePages: true`，并启用 `mergeTables` 和 `relevelTitles`。首次使用时产线会从 BOS 下载后处理模型。离线 HPS 部署可提前下载并解压[模型包](https://paddle-model-ecology.bj.bcebos.com/paddlex/PaddleX3.0/doc_postprocess/PaddleOCR-VL-1.8-doc-postprocess-models.tar.gz)，将解压后的目录挂载到容器，再将 `PADDLEX_DOC_POSTPROCESS_MODELS` 指向容器内包含 `bundle.json` 的目录。
+
 ### 2.2 调整配置
 
 高稳定性服务化部署 SDK 的 `server/pipeline_config.yaml` 文件为产线配置文件。用户可以修改该文件以设置要使用的模型目录等。
