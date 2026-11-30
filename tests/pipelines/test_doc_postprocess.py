@@ -880,7 +880,9 @@ class TestPaddleOCRVLIntegration:
 
         monkeypatch.setattr(models, "download", download_bundle)
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            paths = list(pool.map(lambda _: models.download_official_bundle(), range(3)))
+            paths = list(
+                pool.map(lambda _: models.download_official_bundle(), range(3))
+            )
         assert paths == [cache] * 3
         assert downloads == [models.BUNDLE_URL]
         assert models.check(cache) == cache
@@ -903,7 +905,11 @@ class TestPaddleOCRVLIntegration:
         for name, extra, active in (
             ("PaddleOCR-VL-1.6", {}, False),
             ("PaddleOCR-VL-1.8", {"use_doc_postprocess": False}, False),
-            ("PaddleOCR-VL-1.8", {"doc_postprocess_models_dir": tmp_path / "local"}, False),
+            (
+                "PaddleOCR-VL-1.8",
+                {"doc_postprocess_models_dir": tmp_path / "local"},
+                False,
+            ),
             ("PaddleOCR-VL-1.8", {}, True),
         ):
             pipeline = _PaddleOCRVLPipeline(
@@ -1745,7 +1751,8 @@ class TestPaddleOCRVLIntegration:
         filter_node = next(
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "filter_paddleocr_vl_markdown_images"
+            if isinstance(n, ast.FunctionDef)
+            and n.name == "filter_paddleocr_vl_markdown_images"
         )
         ns = {"Any": object}
         exec(
@@ -2190,7 +2197,8 @@ class TestPaddleOCRVLIntegration:
         filter_node = next(
             n
             for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "filter_paddleocr_vl_markdown_images"
+            if isinstance(n, ast.FunctionDef)
+            and n.name == "filter_paddleocr_vl_markdown_images"
         )
         ns = {"Any": object}
         exec(
