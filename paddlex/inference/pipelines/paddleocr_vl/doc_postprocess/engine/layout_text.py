@@ -199,9 +199,12 @@ def repair_source(pre, final, visual):
             if not bad or not all(vv):
                 continue
             s = bb[0]["block_content"]
-            weights = np.array([v["extent"] for v in vv])
+            weights = np.array([v["extent"] for v in vv], dtype=float)
+            weight_sum = weights.sum()
+            if weight_sum <= 0:
+                continue
             total = chars(s) @ coeff
-            weights *= total / weights.sum()
+            weights *= total / weight_sum
             prefix = [0.0]
             for c in s:
                 prefix.append(prefix[-1] + chars(c) @ coeff)
@@ -217,8 +220,13 @@ def repair_source(pre, final, visual):
                         and s[i].isalnum()
                     )
                 ]
+                if not choices:
+                    cuts = None
+                    break
                 cut = min(choices, key=lambda i: abs(prefix[i] - expected))
                 cuts.append(cut)
+            if cuts is None:
+                continue
             cuts.append(len(s))
             for k, bi in enumerate(idxs):
                 b = p["parsing_res_list"][bi]

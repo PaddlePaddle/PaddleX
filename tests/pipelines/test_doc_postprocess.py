@@ -58,6 +58,7 @@ from paddlex.inference.pipelines.paddleocr_vl.doc_postprocess import (
 )
 from paddlex.inference.pipelines.paddleocr_vl.doc_postprocess.engine import (
     doc_resources,
+    layout_text,
     markup_repair,
     native_similarity,
     postprocess,
@@ -2298,3 +2299,120 @@ class TestPaddleOCRVLIntegration:
         assert pipeline_18.use_doc_postprocess is None
         assert pipeline_18._doc_postprocess_ready() is True
         pipeline_18.close()
+
+    def test_repair_source_skips_group_when_no_valid_split_point(self):
+        def make_pages(texts, extents):
+            # Trigger `bad = True`: block 0 in right column above block 2,
+            # blocks 1..k share a group_id spanning left column -> right column.
+            blocks = [
+                {
+                    "block_id": 0,
+                    "block_label": "text",
+                    "block_content": "Right column header paragraph",
+                    "block_bbox": [600, 100, 950, 140],
+                    "group_id": 99,
+                    "global_block_id": 0,
+                    "global_group_id": 99,
+                },
+                {
+                    "block_id": 1,
+                    "block_label": "text",
+                    "block_content": texts[0],
+                    "block_bbox": [50, 200, 400, 250],
+                    "group_id": 1,
+                    "global_block_id": 1,
+                    "global_group_id": 1,
+                },
+            ]
+            for offset, text in enumerate(texts[1:], start=2):
+                blocks.append(
+                    {
+                        "block_id": offset,
+                        "block_label": "text",
+                        "block_content": text,
+                        "block_bbox": [600, 300 + offset * 40, 950, 340 + offset * 40],
+                        "group_id": 1,
+                        "global_block_id": offset,
+                        "global_group_id": 1,
+                    }
+                )
+            pre = [
+                {
+                    "width": 1000,
+                    "height": 1000,
+                    "parsing_res_list": [dict(b) for b in blocks],
+                }
+            ]
+            final = [
+                {
+                    "width": 1000,
+                    "height": 1000,
+                    "parsing_res_list": [dict(b) for b in blocks],
+                }
+            ]
+            visual = {f"0:{idx}": {"extent": ext} for idx, ext in enumerate(extents)}
+            return pre, final, visual
+
+        # 1. Single contiguous ASCII alphanumeric token (no legal non-alnum cut point)
+        pre, final, visual = make_pages(["ABCDEF123456", ""], [100.0, 50.0, 50.0])
+        logs = layout_text.repair_source(pre, final, visual)
+        assert logs == []
+        assert [b["block_content"] for b in pre[0]["parsing_res_list"]] == [
+            "Right column header paragraph",
+            "ABCDEF123456",
+            "",
+        ]
+        assert pre[0]["parsing_res_list"][1]["group_id"] == 1
+        assert pre[0]["parsing_res_list"][2]["group_id"] == 1
+
+        # 2. Single-character content
+        pre, final, visual = make_pages(["A", ""], [100.0, 50.0, 50.0])
+        assert layout_text.repair_source(pre, final, visual) == []
+        assert pre[0]["parsing_res_list"][1]["block_content"] == "A"
+
+        # 3. Multi-block groups where earlier cuts exhaust legal boundaries for later cuts
+        pre, final, visual = make_pages(["foo-bar", "", ""], [100.0, 500.0, 5.0, 5.0])
+        assert layout_text.repair_source(pre, final, visual) == []
+        assert [b["block_content"] for b in pre[0]["parsing_res_list"]] == [
+            "Right column header paragraph",
+            "foo-bar",
+            "",
+            "",
+        ]
+        pre, final, visual = make_pages(
+            ["foo bar", "", "", ""], [100.0, 50.0, 50.0, 50.0, 50.0]
+        )
+        assert layout_text.repair_source(pre, final, visual) == []
+        assert [b["block_content"] for b in pre[0]["parsing_res_list"]] == [
+            "Right column header paragraph",
+            "foo bar",
+            "",
+            "",
+            "",
+        ]
+
+        # 4. Zero visual extents across all fragments in the group
+        pre, final, visual = make_pages(["foo bar", ""], [100.0, 0.0, 0.0])
+        assert layout_text.repair_source(pre, final, visual) == []
+        assert pre[0]["parsing_res_list"][1]["block_content"] == "foo bar"
+
+        # 5. Normal case with valid whitespace cut points still repairs cleanly
+        pre, final, visual = make_pages(
+            ["first column text second column text", ""], [100.0, 50.0, 50.0]
+        )
+        logs = layout_text.repair_source(pre, final, visual)
+        assert [log["kind"] for log in logs] == ["source_column_unjoin"]
+        contents = [b["block_content"] for b in pre[0]["parsing_res_list"]]
+        assert " ".join(contents).split() == [
+            "Right",
+            "column",
+            "header",
+            "paragraph",
+            "first",
+            "column",
+            "text",
+            "second",
+            "column",
+            "text",
+        ]
+        assert all(b["block_content"] for b in pre[0]["parsing_res_list"])
