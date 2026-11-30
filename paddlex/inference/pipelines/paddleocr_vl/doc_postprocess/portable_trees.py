@@ -341,6 +341,8 @@ def load_portable_package(safetensors_path):
     from safetensors.numpy import load_file
 
     sf_path = pathlib.Path(safetensors_path)
+    if sf_path.suffix != ".safetensors":
+        raise ValueError(f"Expected a .safetensors model file: {sf_path}")
     js_path = sf_path.with_suffix(".json")
     if not js_path.is_file():
         raise FileNotFoundError(f"Missing portable model metadata: {js_path}")

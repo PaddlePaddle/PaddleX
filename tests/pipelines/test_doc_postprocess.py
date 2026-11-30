@@ -35,7 +35,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
-import joblib
 import numpy as np
 import pytest
 import yaml
@@ -315,7 +314,7 @@ def _extract_model_spec(prefix, model):
 def _save_portable_package(package, base_path):
     """Test fixture helper: serialize synthetic trees to `.safetensors` + `.json`."""
     base = Path(base_path)
-    if base.suffix in (".safetensors", ".json", ".joblib"):
+    if base.suffix in (".safetensors", ".json"):
         base = base.with_suffix("")
     base.parent.mkdir(parents=True, exist_ok=True)
     tensors = {}
@@ -346,31 +345,7 @@ def _save_portable_package(package, base_path):
     return sf_path, js_path
 
 
-def _export_dummy_portable_bundle(src: Path, dst: Path):
-    """Test fixture helper: convert synthetic `.joblib` bundle to `.safetensors`."""
-    dst.mkdir(parents=True, exist_ok=True)
-    default_fold = models.read_bundle(src).get("default_fold", 0)
-    for family, (stem_pattern, required) in models.FAMILIES.items():
-        src_dir = src / family
-        dst_dir = dst / family
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        for req in required:
-            src_req = src_dir / req
-            if src_req.is_file():
-                shutil.copyfile(src_req, dst_dir / req)
-        for fold in ("final", default_fold):
-            stem = stem_pattern.format(fold)
-            jb = src_dir / f"{stem}.joblib"
-            if jb.is_file():
-                _save_portable_package(joblib.load(jb), dst_dir / stem)
-    (dst / "bundle.json").write_text(
-        json.dumps({"default_fold": default_fold, "format": "safetensors"}, indent=1),
-        encoding="utf-8",
-    )
-    return dst
-
-
-def _create_dummy_joblib_bundle(root: Path):
+def _create_dummy_portable_bundle(root: Path):
     rng = np.random.default_rng(42)
     x_bin = rng.normal(size=(40, 6)).astype(np.float32)
     y_bin = (x_bin[:, 0] + x_bin[:, 1] > 0).astype(int)
@@ -392,34 +367,36 @@ def _create_dummy_joblib_bundle(root: Path):
 
     specs = {
         "headings": (
-            "fold-0.joblib",
+            "fold-0",
             {"binary": hgb_bin, "depth": hgb_depth, "pair": hgb_delta},
             False,
         ),
-        "parents": ("parent-fold-0.joblib", {"parent": et_bin}, False),
+        "parents": ("parent-fold-0", {"parent": et_bin}, False),
         "spans": (
-            "span-fold-0.joblib",
+            "span-fold-0",
             {"span": _FakeLGBMClassifier(_SAMPLE_LGBM_BINARY_TEXT, [0, 1])},
             False,
         ),
-        "graph": ("graph-fold-0.joblib", {"relation": hgb_delta}, False),
-        "tables": ("fold-0.joblib", {"model": hgb_bin, "feature_version": 2}, True),
+        "graph": ("graph-fold-0", {"relation": hgb_delta}, False),
+        "tables": ("fold-0", {"model": hgb_bin, "feature_version": 2}, True),
         "paragraph-runtime": (
-            "fold-0.joblib",
+            "fold-0",
             {"model": et_bin, "feature_version": 2},
             True,
         ),
-        "graphic": ("fold-0.joblib", {"model": et_bin}, True),
+        "graphic": ("fold-0", {"model": et_bin}, True),
     }
-    for family, (filename, pkg, need_manifest) in specs.items():
-        d = root / family
-        d.mkdir(parents=True, exist_ok=True)
-        joblib.dump(pkg, d / filename)
+    for family, (stem, package, need_manifest) in specs.items():
+        directory = root / family
+        _save_portable_package(package, directory / stem)
         if need_manifest:
-            (d / "manifest.json").write_text(
+            (directory / "manifest.json").write_text(
                 json.dumps({"folds": {}}), encoding="utf-8"
             )
-    (root / "bundle.json").write_text(json.dumps({"default_fold": 0}), encoding="utf-8")
+    (root / "bundle.json").write_text(
+        json.dumps({"default_fold": 0, "format": "safetensors"}, indent=1),
+        encoding="utf-8",
+    )
     return root
 
 
@@ -476,10 +453,8 @@ class TestArchitectureHygiene:
             assert not hasattr(portable_trees, export_attr)
 
     def test_multiple_doc_postprocessor_instances_coexist(self, tmp_path):
-        dir_a = _create_dummy_joblib_bundle(tmp_path / "bundle_a")
-        dir_b = _create_dummy_joblib_bundle(tmp_path / "bundle_b")
-        port_a = _export_dummy_portable_bundle(dir_a, tmp_path / "port_a")
-        port_b = _export_dummy_portable_bundle(dir_b, tmp_path / "port_b")
+        port_a = _create_dummy_portable_bundle(tmp_path / "port_a")
+        port_b = _create_dummy_portable_bundle(tmp_path / "port_b")
 
         cfg_a = DocPostprocessConfig(heading_keep_old=0.45)
         cfg_b = DocPostprocessConfig(heading_keep_old=0.65)
@@ -706,9 +681,7 @@ class TestPortableTreesAndBundles:
         )
 
     def test_portable_bundle_end_to_end_pipeline(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = tmp_path / "dst_portable"
-        _export_dummy_portable_bundle(src, dst)
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
 
         assert models.problems(dst) == []
         assert not list(dst.rglob("*.joblib"))
@@ -854,8 +827,7 @@ class TestPaddleOCRVLIntegration:
     def test_official_bundle_rejects_truncated_archive_and_shares_cache(
         self, tmp_path, monkeypatch
     ):
-        source = _create_dummy_joblib_bundle(tmp_path / "joblib")
-        bundle = _export_dummy_portable_bundle(source, tmp_path / "portable")
+        bundle = _create_dummy_portable_bundle(tmp_path / "portable")
         archive = tmp_path / "official.tar.gz"
         with tarfile.open(archive, "w:gz") as package:
             package.add(bundle, arcname=models.BUNDLE_NAME)
@@ -890,8 +862,7 @@ class TestPaddleOCRVLIntegration:
     def test_official_bundle_download_only_for_unconfigured_vl18(
         self, tmp_path, monkeypatch
     ):
-        source = _create_dummy_joblib_bundle(tmp_path / "joblib")
-        bundle = _export_dummy_portable_bundle(source, tmp_path / "portable")
+        bundle = _create_dummy_portable_bundle(tmp_path / "portable")
         monkeypatch.setattr(models, "DEFAULT_DIR", tmp_path / "empty_cache")
         monkeypatch.delenv(models.ENV_VAR, raising=False)
         monkeypatch.delenv(models.ALT_ENV_VAR, raising=False)
@@ -1093,8 +1064,7 @@ class TestPaddleOCRVLIntegration:
         assert per_page[1]["parsing_res_list"][0].title_level == 1
 
     def test_restructure_pages_concatenate_serving_and_docx_export(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -1342,8 +1312,7 @@ class TestPaddleOCRVLIntegration:
             assert gen_thread is not None and gen_thread != loop_thread
 
     def test_per_page_json_preserves_geometry_and_group_id(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -1422,8 +1391,7 @@ class TestPaddleOCRVLIntegration:
                 pipeline._doc_postprocessor.close()
 
     def test_models_problems_rejects_partial_heading_final_bundle(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "partial_bundle")
+        dst = _create_dummy_portable_bundle(tmp_path / "partial_bundle")
         assert models.problems(dst) == []
 
         # Rename only headings to `final` while leaving parents/spans/graph at fold-0
@@ -1432,7 +1400,7 @@ class TestPaddleOCRVLIntegration:
         )
         (dst / "headings" / "fold-0.json").rename(dst / "headings" / "fold-final.json")
         issues = models.problems(dst)
-        assert issues == ["headings/fold-0(.safetensors|.joblib)"]
+        assert issues == ["headings/fold-0 (.safetensors and .json)"]
         with pytest.raises(ModelBundleError):
             models.check(dst)
 
@@ -1481,8 +1449,7 @@ class TestPaddleOCRVLIntegration:
         assert merged[1][0].content == ""
 
         # Also cover BS4 fallback and empty previous + non-empty current table
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pages = [
             {
                 "input_path": "empty_tables.pdf",
@@ -1532,8 +1499,7 @@ class TestPaddleOCRVLIntegration:
             processor.close()
 
     def test_restructure_pages_applies_final_markdown_repairs(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -1669,8 +1635,7 @@ class TestPaddleOCRVLIntegration:
     def test_noise_image_preserves_ocr_text_and_filters_image_maps(self, tmp_path):
         from PIL import Image
 
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -1894,8 +1859,7 @@ class TestPaddleOCRVLIntegration:
             == r"Range $10-$20, sum $10.00 + $20.00 = $30.00, math \(1 + 2 = 3\) and \(10^2\)."
         )
 
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -1950,8 +1914,7 @@ class TestPaddleOCRVLIntegration:
     ):
         from PIL import Image
 
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -2049,8 +2012,7 @@ class TestPaddleOCRVLIntegration:
     ):
         from PIL import Image
 
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -2124,8 +2086,7 @@ class TestPaddleOCRVLIntegration:
     def test_table_embedded_image_not_dropped_from_image_maps(self, tmp_path):
         from PIL import Image
 
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
         pipeline = object.__new__(_PaddleOCRVLPipeline)
         pipeline.use_doc_postprocess = True
         pipeline.doc_postprocess_models_dir = str(dst)
@@ -2285,7 +2246,7 @@ class TestPaddleOCRVLIntegration:
         assert models.ENV_VAR == "PADDLEX_DOC_POSTPROCESS_MODELS"
         assert not hasattr(models.ModelStore, "_convert_portable_gpu")
 
-    def test_setup_keeps_lightgbm_out_of_core_deps(self):
+    def test_postprocess_uses_standard_ocr_install(self):
         repo_root = Path(__file__).resolve().parents[2]
         sys.path.insert(0, str(repo_root))
         try:
@@ -2294,94 +2255,23 @@ class TestPaddleOCRVLIntegration:
             sys.path.pop(0)
         assert "lightgbm" not in setup_mod.BASE_DEP_SPECS
         assert "lightgbm" not in setup_mod.REQUIRED_DEPS
-        assert "lightgbm" in setup_mod.EXTRAS["plugins"]["doc-postprocess"]
+        assert "safetensors" in setup_mod.EXTRAS["base"]["ocr"]
+        assert "doc-postprocess" not in setup_mod.extras()
 
-    def test_joblib_bundle_with_training_documents_runs_in_inference(self, tmp_path):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        portable_dir = _export_dummy_portable_bundle(src, tmp_path / "portable")
-        bundle_dir = tmp_path / "joblib_with_train_docs"
-        for family, pattern in (
-            ("headings", "fold-0"),
-            ("parents", "parent-fold-0"),
-            ("spans", "span-fold-0"),
-            ("graph", "graph-fold-0"),
-            ("tables", "fold-0"),
-            ("paragraph-runtime", "fold-0"),
-            ("graphic", "fold-0"),
-        ):
-            dst_fam = bundle_dir / family
-            dst_fam.mkdir(parents=True, exist_ok=True)
-            manifest = portable_dir / family / "manifest.json"
-            if manifest.is_file():
-                (dst_fam / "manifest.json").write_text(
-                    manifest.read_text(encoding="utf-8"), encoding="utf-8"
-                )
-            pkg = portable_trees.load_portable_package(
-                portable_dir / family / f"{pattern}.safetensors"
-            )
-            pkg["training_documents"] = {"train_doc"}
-            joblib.dump(pkg, dst_fam / f"{pattern}.joblib")
-        (bundle_dir / "bundle.json").write_text(
-            json.dumps({"default_fold": 0}), encoding="utf-8"
-        )
+    def test_joblib_weights_are_rejected(self, tmp_path):
+        bundle = _create_dummy_portable_bundle(tmp_path / "models")
+        weight = bundle / "headings/fold-0.safetensors"
+        legacy_path = weight.rename(weight.with_suffix(".joblib"))
 
-        pages = [
-            {
-                "res": {
-                    "input_path": "doc.pdf",
-                    "page_index": 0,
-                    "page_count": 2,
-                    "width": 500,
-                    "height": 600,
-                    "model_settings": {
-                        "use_doc_preprocessor": False,
-                        "use_layout_detection": False,
-                        "use_chart_recognition": False,
-                    },
-                    "parsing_res_list": [
-                        {
-                            "block_label": "text",
-                            "block_content": "First page paragraph.",
-                            "block_bbox": [20, 40, 300, 70],
-                        }
-                    ],
-                }
-            },
-            {
-                "res": {
-                    "input_path": "doc.pdf",
-                    "page_index": 1,
-                    "page_count": 2,
-                    "width": 500,
-                    "height": 600,
-                    "model_settings": {
-                        "use_doc_preprocessor": False,
-                        "use_layout_detection": False,
-                        "use_chart_recognition": False,
-                    },
-                    "parsing_res_list": [
-                        {
-                            "block_label": "text",
-                            "block_content": "Second page paragraph.",
-                            "block_bbox": [20, 40, 300, 70],
-                        }
-                    ],
-                }
-            },
-        ]
-        proc = DocPostprocessor(models_dir=bundle_dir, device="cpu", num_threads=1)
-        try:
-            doc = proc.process(pages, doc_name="train_doc", images=[None, None])
-            assert isinstance(doc, DocPostprocessResult)
-            assert doc["page_count"] == 2
-        finally:
-            proc.close()
+        with pytest.raises(ModelBundleError, match="headings/fold-0"):
+            models.check(bundle)
+        with pytest.raises(ValueError, match=r"Expected a \.safetensors model file"):
+            models.ModelStore(bundle).load(legacy_path)
 
     def test_pipeline_init_defaults_doc_postprocess_to_false_and_18_to_none(
         self, tmp_path
     ):
-        src = _create_dummy_joblib_bundle(tmp_path / "src_joblib")
-        dst = _export_dummy_portable_bundle(src, tmp_path / "dst_portable")
+        dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
 
         pipeline = _PaddleOCRVLPipeline(
             {"doc_postprocess_models_dir": str(dst)}, initial_predictor=False

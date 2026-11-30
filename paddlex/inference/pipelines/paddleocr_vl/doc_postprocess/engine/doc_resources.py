@@ -16,6 +16,7 @@
 
 import pathlib
 
+from ..models import has_model_stem
 from . import runtime_context
 
 FAMILIES = frozenset(
@@ -33,13 +34,6 @@ FAMILIES = frozenset(
         "joint-spans",
     }
 )
-
-
-def _model_exists(directory, stem):
-    d = pathlib.Path(directory)
-    return (
-        (d / f"{stem}.safetensors").is_file() and (d / f"{stem}.json").is_file()
-    ) or (d / f"{stem}.joblib").is_file()
 
 
 def path(family):
@@ -62,7 +56,7 @@ def heading_route():
         (path("spans"), "span-fold-final"),
         (path("graph"), "graph-fold-final"),
     ]
-    if all(_model_exists(d, stem) for d, stem in final_stems):
+    if all(has_model_stem(d, stem) for d, stem in final_stems):
         return {"fold": "final", "fit": "final_model"}
     return {
         "fold": runtime_context.default_fold.get(),
@@ -74,6 +68,6 @@ def fold(root):
     """Return ``'final'`` when present in ``root``, otherwise the default fold."""
     return (
         "final"
-        if _model_exists(root, "fold-final")
+        if has_model_stem(root, "fold-final")
         else runtime_context.default_fold.get()
     )

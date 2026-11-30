@@ -262,16 +262,13 @@ class DocPostprocessor:
             self.ensure_models(retry_download=True)
             settings = models.read_bundle(self.models_dir)
             self._default_fold = settings.get("default_fold", 0)
-            self._model_store = models.ModelStore(self.models_dir, device=self.device)
+            self._model_store = models.ModelStore(self.models_dir)
         return self._model_store
 
     def _build_engine(self, device, index):
         from .engine import runtime_context, unified
 
         store = self._ensure_store()
-        if device == "cuda" and store.device != "cuda":
-            store = models.ModelStore(self.models_dir, device="cuda")
-            self._model_store = store
 
         engine = self._engines.get(device)
         if engine is not None:
@@ -314,7 +311,6 @@ class DocPostprocessor:
                         error,
                     )
                     self.device, self.gpu_index = "cpu", None
-                    self._model_store = models.ModelStore(self.models_dir, device="cpu")
             return self._build_engine("cpu", None), "cpu"
 
     @staticmethod

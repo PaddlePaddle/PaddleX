@@ -30,7 +30,7 @@ def filter_links(nodes, links, doc=None, config=None):
     same = cfg.paragraph_same_page_threshold
     cross = cfg.paragraph_cross_page_threshold
     root = doc_resources.path("paragraph-runtime")
-    package = ctx.load_model(root / f"fold-{doc_resources.fold(root)}.joblib")
+    package = ctx.load_model(root / f"fold-{doc_resources.fold(root)}.safetensors")
     base = extract(nodes, ctx.document_pages(), links)
     x = np.asarray(
         [

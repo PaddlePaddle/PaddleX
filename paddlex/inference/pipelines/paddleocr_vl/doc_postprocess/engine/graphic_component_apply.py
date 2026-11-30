@@ -22,7 +22,7 @@ from .graphic_components import cover_mark, extract, group
 def apply(raw, final, doc):
     root = doc_resources.path("graphic")
     fold = doc_resources.fold(root)
-    package = ctx.load_model(root / f"fold-{fold}.joblib")
+    package = ctx.load_model(root / f"fold-{fold}.safetensors")
     nodes, edges, x = extract(raw)
     if not len(x):
         return []

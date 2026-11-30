@@ -72,7 +72,7 @@ def apply(
     x, meta, _texts = extractor(records)
     base = doc_resources.path(root)
     route = doc_resources.heading_route()
-    model = ctx.load_model(base / f"fold-{route['fold']}.joblib")
+    model = ctx.load_model(base / f"fold-{route['fold']}.safetensors")
     if len(meta) == 0:
         return {}
 
@@ -131,13 +131,13 @@ def apply(
         from .heading_parent_decode import decode as parent_decode
 
         parent_model = ctx.load_model(
-            doc_resources.path("parents") / f"parent-fold-{route['fold']}.joblib"
+            doc_resources.path("parents") / f"parent-fold-{route['fold']}.safetensors"
         )
         if cfg.heading_span_weight is not None:
             from .heading_span import decode as span_decode
 
             sm = ctx.load_model(
-                doc_resources.path("spans") / f"span-fold-{route['fold']}.joblib"
+                doc_resources.path("spans") / f"span-fold-{route['fold']}.safetensors"
             )
 
             def one_segment(inds):
@@ -165,7 +165,7 @@ def apply(
                 )
 
         gm = ctx.load_model(
-            doc_resources.path("graph") / f"graph-fold-{route['fold']}.joblib"
+            doc_resources.path("graph") / f"graph-fold-{route['fold']}.safetensors"
         )
         rel_tok = heading_joint_relations.MODEL.set(gm["relation"])
         try:
@@ -192,7 +192,7 @@ def apply(
         from .heading_graph import decode as graph_decode
 
         gm = ctx.load_model(
-            doc_resources.path("graph") / f"graph-fold-{route['fold']}.joblib"
+            doc_resources.path("graph") / f"graph-fold-{route['fold']}.safetensors"
         )
         levels, info = graph_decode(
             [meta[i] for i in selected],

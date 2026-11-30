@@ -77,11 +77,12 @@ def read_bundle(root):
     return settings
 
 
-def _has_model_stem(directory, stem):
-    sf = directory / f"{stem}.safetensors"
-    js = directory / f"{stem}.json"
-    jb = directory / f"{stem}.joblib"
-    return (sf.is_file() and js.is_file()) or jb.is_file()
+def has_model_stem(directory, stem):
+    """Check for a weight file and its accompanying model metadata."""
+    directory = pathlib.Path(directory)
+    return (directory / f"{stem}.safetensors").is_file() and (
+        directory / f"{stem}.json"
+    ).is_file()
 
 
 def problems(root):
@@ -101,22 +102,22 @@ def problems(root):
                 missing.append(f"{family}/{name}")
     # Runtime routes headings jointly: `final` is used only when all heading families have it.
     all_heading_final = all(
-        _has_model_stem(root / family, FAMILIES[family][0].format("final"))
+        has_model_stem(root / family, FAMILIES[family][0].format("final"))
         for family in HEADING_FAMILIES
     )
     if not all_heading_final:
         for family in HEADING_FAMILIES:
             stem = FAMILIES[family][0].format(fold)
-            if not _has_model_stem(root / family, stem):
-                missing.append(f"{family}/{stem}(.safetensors|.joblib)")
+            if not has_model_stem(root / family, stem):
+                missing.append(f"{family}/{stem} (.safetensors and .json)")
     for family in FAMILIES:
         if family in HEADING_FAMILIES:
             continue
         stem_pattern = FAMILIES[family][0]
         directory = root / family
         candidates = [stem_pattern.format("final"), stem_pattern.format(fold)]
-        if not any(_has_model_stem(directory, stem) for stem in candidates):
-            missing.append(f"{family}/{candidates[1]}(.safetensors|.joblib)")
+        if not any(has_model_stem(directory, stem) for stem in candidates):
+            missing.append(f"{family}/{candidates[1]} (.safetensors and .json)")
     return missing
 
 
@@ -192,43 +193,19 @@ def download_official_bundle():
 
 
 class ModelStore:
-    """Instance-scoped model bundle cache (supports ``.safetensors`` and ``.joblib``)."""
+    """Instance-scoped cache of portable model packages."""
 
-    def __init__(self, root, device="cpu"):
+    def __init__(self, root):
         self.root = pathlib.Path(root).resolve()
-        self.device = device
         self._lock = threading.RLock()
         self._cache = {}
 
-    def resolve_model_path(self, path):
-        """Given a path (typically ending in ``.joblib`` or stem), pick ``.safetensors`` first."""
-        p = pathlib.Path(path)
-        stem = p.with_suffix("") if p.suffix in (".joblib", ".safetensors") else p
-        sf = stem.with_suffix(".safetensors")
-        if sf.is_file() and stem.with_suffix(".json").is_file():
-            return sf
-        jb = stem.with_suffix(".joblib")
-        if jb.is_file():
-            return jb
-        return p
-
     def load(self, path):
-        resolved = self.resolve_model_path(path)
-        key = str(resolved)
+        key = str(path)
         with self._lock:
             cached = self._cache.get(key)
             if cached is not None:
                 return cached
-            if resolved.suffix == ".safetensors":
-                # Portable .safetensors tree packages run in pure NumPy on CPU.
-                package = load_portable_package(resolved)
-            else:
-                import joblib
-
-                package = joblib.load(resolved)
-                if self.device == "cuda":
-                    from .engine import gpu_trees
-
-                    package = gpu_trees.convert_package(package)
+            package = load_portable_package(path)
             self._cache[key] = package
             return package

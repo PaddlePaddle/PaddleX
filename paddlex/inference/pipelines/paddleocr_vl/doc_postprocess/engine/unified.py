@@ -104,44 +104,27 @@ class DocumentPostprocessor:
         started = time.perf_counter()
         token = ctx.backend.set(self.device)
         try:
-            paths = []
+            paths = set()
             if "headings" in self.stages:
                 for family, pattern in [
                     ("headings", "fold-*"),
                     ("parents", "parent-fold-*"),
                     ("spans", "span-fold-*"),
                 ]:
-                    paths += sorted(
-                        p
-                        for p in doc_resources.path(family).glob(pattern)
-                        if p.suffix in (".safetensors", ".joblib")
+                    paths.update(
+                        doc_resources.path(family).glob(f"{pattern}.safetensors")
                     )
             if "tables" in self.stages:
-                paths += sorted(
-                    p
-                    for p in self.table_models.glob("fold-*")
-                    if p.suffix in (".safetensors", ".joblib")
-                )
+                paths.update(self.table_models.glob("fold-*.safetensors"))
             for family, pattern in [
                 ("graph", "graph-fold-*"),
                 ("paragraph-runtime", "fold-*"),
                 ("paragraph-pairs", "fold-*"),
                 ("graphic", "fold-*"),
             ]:
-                paths += sorted(
-                    p
-                    for p in doc_resources.path(family).glob(pattern)
-                    if p.suffix in (".safetensors", ".joblib")
-                )
-            seen_stems = set()
-            loaded = 0
-            for path in paths:
-                stem = str(path.with_suffix(""))
-                if stem in seen_stems:
-                    continue
-                seen_stems.add(stem)
+                paths.update(doc_resources.path(family).glob(f"{pattern}.safetensors"))
+            for path in sorted(paths):
                 ctx.load_model(path)
-                loaded += 1
             if self.device == "cuda" and "text" in self.stages:
                 import numpy as np
 
@@ -153,7 +136,7 @@ class DocumentPostprocessor:
             if "headings" in self.stages:
                 toc_bound.admissible(["warmup title"], ["warmup titles"])
             return {
-                "model_packages": loaded,
+                "model_packages": len(paths),
                 "warmup_ms": (time.perf_counter() - started) * 1000,
             }
         finally:
@@ -209,7 +192,7 @@ class DocumentPostprocessor:
             if "tables" in self.stages:
                 t = time.perf_counter()
                 fold = doc_resources.fold(self.table_models)
-                package = ctx.load_model(self.table_models / f"fold-{fold}.joblib")
+                package = ctx.load_model(self.table_models / f"fold-{fold}.safetensors")
                 v2_tok = ctx.table_features_v2.set(
                     package.get("feature_version", 1) == 2
                 )
