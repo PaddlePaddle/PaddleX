@@ -28,12 +28,6 @@ jobs:
     timeout-minutes: 360
     runs-on: [self-hosted, GPU-V100-2Card]
     steps:
-      - name: r09 gpu canary
-        run: |
-          echo "R09_CANARY_BEGIN host=$(hostname) utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) runner=${{ runner.name }}"
-          nvidia-smi -L || true
-          nvidia-smi --query-gpu=uuid,name,memory.total,driver_version,pci.bus_id --format=csv,noheader || true
-          echo "R09_CANARY_HOST_END"
       - name: Print current runner name
         run: |
           echo "Current runner name: ${{ runner.name }}"
