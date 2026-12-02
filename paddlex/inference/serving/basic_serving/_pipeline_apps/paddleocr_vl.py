@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 from .....utils.deps import function_requires_deps, is_dep_available
 from ...app_shared.document_export import (
     build_pipeline_exports,
+    filter_paddleocr_vl_markdown_images,
     refill_paddleocr_vl_images_from_markdown,
 )
 from ...infra import utils as serving_utils
@@ -37,6 +38,10 @@ from ._common import ocr as ocr_common
 
 if is_dep_available("fastapi"):
     from fastapi import FastAPI
+
+
+def _restructure_pages_sync(pipeline: Any, *args: Any, **kwargs: Any) -> List[Any]:
+    return list(pipeline.restructure_pages(*args, **kwargs))
 
 
 @function_requires_deps("fastapi")
@@ -68,6 +73,11 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
             use_doc_orientation_classify=request.useDocOrientationClassify,
             use_doc_unwarping=request.useDocUnwarping,
             use_layout_detection=request.useLayoutDetection,
+            use_layout_deform=request.useLayoutDeform,
+            layout_deform_conf_thresh=request.layoutDeformConfThresh,
+            layout_deform_min_roll=request.layoutDeformMinRoll,
+            layout_deform_min_shear=request.layoutDeformMinShear,
+            layout_deform_min_keystone=request.layoutDeformMinKeystone,
             use_chart_recognition=request.useChartRecognition,
             use_seal_recognition=request.useSealRecognition,
             use_ocr_for_image_block=request.useOcrForImageBlock,
@@ -76,6 +86,7 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
             layout_unclip_ratio=request.layoutUnclipRatio,
             layout_merge_bboxes_mode=request.layoutMergeBboxesMode,
             layout_shape_mode=request.layoutShapeMode,
+            layout_split_formula=request.layoutSplitFormula,
             prompt_label=request.promptLabel,
             format_block_content=request.formatBlockContent,
             repetition_penalty=request.repetitionPenalty,
@@ -91,13 +102,13 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
 
         if request.restructurePages:
             result = await serving_utils.call_async(
-                pipeline.pipeline.restructure_pages,
+                _restructure_pages_sync,
+                pipeline.pipeline,
                 result,
                 merge_tables=request.mergeTables,
                 relevel_titles=request.relevelTitles,
                 concatenate_pages=False,
             )
-            result = list(result)
 
         layout_parsing_results: List[Dict[str, Any]] = []
         for i, (img, item) in enumerate(zip(images, result)):
@@ -197,13 +208,13 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
                 markdown_images.update(page.markdownImages)
 
         restructured_results = await serving_utils.call_async(
-            pipeline.pipeline.restructure_pages,
+            _restructure_pages_sync,
+            pipeline.pipeline,
             original_results,
             merge_tables=request.mergeTables,
             relevel_titles=request.relevelTitles,
             concatenate_pages=request.concatenatePages,
         )
-        restructured_results = list(restructured_results)
 
         layout_parsing_results = []
         if request.concatenatePages:
@@ -218,7 +229,15 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
             )
             layout_parsing_result["markdown"] = dict(
                 text=md_data["markdown_texts"],
-                images=markdown_images if request.returnMarkdownImages else None,
+                images=(
+                    filter_paddleocr_vl_markdown_images(
+                        markdown_images,
+                        restructured_results[0],
+                        md_data["markdown_texts"],
+                    )
+                    if request.returnMarkdownImages
+                    else None
+                ),
             )
             if normalize_output_formats(request.outputFormats):
                 res_obj = restructured_results[0]
@@ -247,7 +266,11 @@ def create_pipeline_app(pipeline: Any, app_config: AppConfig) -> "FastAPI":
                 layout_parsing_result["markdown"] = dict(
                     text=md_data["markdown_texts"],
                     images=(
-                        old_page.markdownImages
+                        filter_paddleocr_vl_markdown_images(
+                            old_page.markdownImages,
+                            new_res,
+                            md_data["markdown_texts"],
+                        )
                         if request.returnMarkdownImages
                         else None
                     ),
