@@ -83,7 +83,7 @@ REQUIRED_DEP_SPECS = _get_base_dep_specs(required_only=True)
 
 # All of these distributions install the same `cv2` import package, so any one
 # of them satisfies a requirement on another. They are therefore checked by
-# import package instead of by distribution name, which would fail e.g. for an
+# import package instead of distribution name, which would fail e.g. for an
 # `opencv-python-headless` install where `opencv-contrib-python` is required.
 _OPENCV_DISTRIBUTIONS = (
     "opencv-contrib-python",
