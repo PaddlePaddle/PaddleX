@@ -292,9 +292,12 @@ class CTCLabelDecode(BaseRecLabelDecode):
 
     def __call__(self, pred, return_word_box=False, **kwargs):
         """apply"""
-        preds = np.array(pred[0])
+        # asarray avoids copying the (batch, T, num_classes) float32 output,
+        # which reaches GBs for large dictionaries; the score is the probability
+        # at the argmax index, so gather it instead of a second full reduction.
+        preds = np.asarray(pred[0])
         preds_idx = preds.argmax(axis=-1)
-        preds_prob = preds.max(axis=-1)
+        preds_prob = np.take_along_axis(preds, preds_idx[..., None], axis=-1)[..., 0]
         text = self.decode(
             preds_idx,
             preds_prob,
