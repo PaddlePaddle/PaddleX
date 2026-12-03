@@ -13,6 +13,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+import os
 import queue
 import re
 import threading
@@ -61,6 +62,11 @@ IMAGE_LABELS = ["image", "header_image", "footer_image"]
 
 MAX_NUM_VLM_BATCHES_IN_FLIGHT = 16
 MAX_NUM_PAGES_PER_VLM_BATCH = 8
+
+if os.environ.get("PADDLEOCR_SPARSE_GRID_REPAIR") == "1":
+    from . import sparse_grid
+else:
+    sparse_grid = None
 
 
 def _is_uniform_image(image):
@@ -422,16 +428,22 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 drop_figures = []
                 if block_label == "table":
                     text_prompt = "Table Recognition:"
-                    block_img, figure_token_map, drop_figures = (
-                        tokenize_figure_of_table(
-                            block_img,
-                            block["box"],
-                            imgs_in_doc_for_img,
-                            crop_matrix=block.get("crop_matrix"),
-                        )
+                    (
+                        block_img,
+                        figure_token_map,
+                        drop_figures,
+                    ) = tokenize_figure_of_table(
+                        block_img,
+                        block["box"],
+                        imgs_in_doc_for_img,
+                        crop_matrix=block.get("crop_matrix"),
                     )
                     blk_min_pixels = layout_prep_cfg["table_min_pixels"]
                     blk_max_pixels = layout_prep_cfg["table_max_pixels"]
+                    if sparse_grid is not None and self._vl_rec_uses_server:
+                        block["_grid_allowed"] = not (
+                            figure_token_map or drop_figures
+                        ) and sparse_grid.allowed(block, blocks_for_img)
                 elif (
                     block_label == "chart" and layout_prep_cfg["use_chart_recognition"]
                 ):
@@ -611,8 +623,13 @@ class _PaddleOCRVLPipeline(BasePipeline):
                         "figure_token_maps": [],
                         "vlm_block_ids": [],
                         "curr_vlm_block_idx": 0,
+                        "table_blocks": [],
                     }
                 batch_dict_by_pixel[pixel_key]["images"].append(block_img)
+                if len(pixel_key) == 3 and sparse_grid is not None:
+                    batch_dict_by_pixel[pixel_key]["table_blocks"].append(
+                        blocks_for_img[j]
+                    )
                 batch_dict_by_pixel[pixel_key]["queries"].append(text_prompt)
                 batch_dict_by_pixel[pixel_key]["figure_token_maps"].append(
                     figure_token_map
@@ -649,6 +666,11 @@ class _PaddleOCRVLPipeline(BasePipeline):
             }
             pv_images = batch_dict_by_pixel[pixel_key]["images"]
             queries = batch_dict_by_pixel[pixel_key]["queries"]
+            verify_grid = (
+                is_table and sparse_grid is not None and self._vl_rec_uses_server
+            )
+            if verify_grid:
+                kwargs["_table_finish"] = True
             batch_results = list(
                 self.vl_rec_model.predict(
                     [
@@ -662,6 +684,18 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     **kwargs,
                 )
             )
+            if verify_grid:
+                sparse_grid.repair(
+                    batch_dict_by_pixel[pixel_key]["table_blocks"],
+                    batch_results,
+                    self.vl_rec_model,
+                    kwargs,
+                    lambda raw: convert_otsl_to_html(
+                        truncate_repetitive_content(raw, min_count=5000)
+                    ),
+                    pre_process_for_spotting,
+                    post_process_for_spotting,
+                )
             del pv_images, queries
             batch_dict_by_pixel[pixel_key]["vlm_results"] = batch_results
 
@@ -735,7 +769,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
                         if block_label == "formula_number":
                             result_str = result_str.replace("$", "")
                     if block_label == "table":
-                        html_str = convert_otsl_to_html(result_str)
+                        html_str = block.pop(
+                            "_grid_html", None
+                        ) or convert_otsl_to_html(result_str)
                         if html_str != "":
                             result_str = html_str
                     if block_label == "spotting":

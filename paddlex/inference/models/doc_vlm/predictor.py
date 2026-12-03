@@ -435,6 +435,7 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
         **kwargs,
     ):
         require_genai_client_plugin()
+        collect_finish = kwargs.pop("_table_finish", False)
         preds = self._genai_client_process(
             data,
             max_new_tokens=max_new_tokens,
@@ -444,7 +445,14 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
             top_p=top_p,
             min_pixels=min_pixels,
             max_pixels=max_pixels,
+            collect_finish=collect_finish,
         )
+        if collect_finish:
+            result = format_doc_vlm_result_dict(
+                [p[0] for p in preds], data, add_input_path=True
+            )
+            result["_table_finish"] = [p[1] for p in preds]
+            return result
         return format_doc_vlm_result_dict(preds, data, add_input_path=True)
 
     @benchmark.timeit_with_options(name="doc_vlm_genai_prepare_requests")
@@ -585,11 +593,16 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
         return specs
 
     @benchmark.timeit_with_options(name="doc_vlm_genai_collect_responses")
-    def _doc_vlm_genai_collect_responses(self, futures):
+    def _doc_vlm_genai_collect_responses(self, futures, collect_finish=False):
         results = []
         for future in futures:
             result = future.result()
-            results.append(result.choices[0].message.content)
+            choice = result.choices[0]
+            results.append(
+                (choice.message.content, choice.finish_reason)
+                if collect_finish
+                else choice.message.content
+            )
         return results
 
     def _genai_client_process(
@@ -602,6 +615,7 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
         top_p,
         min_pixels,
         max_pixels,
+        collect_finish=False,
     ):
         client = self.genai_client
         futures = []
@@ -629,7 +643,7 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
                     **request_kwargs,
                 )
                 futures.append(future)
-            return self._doc_vlm_genai_collect_responses(futures)
+            return self._doc_vlm_genai_collect_responses(futures, collect_finish)
         except Exception:
             # Cancel all pending futures to avoid wasting resources
             for future in futures:

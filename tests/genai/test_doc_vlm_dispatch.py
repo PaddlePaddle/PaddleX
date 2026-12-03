@@ -83,6 +83,7 @@ def test_pixel_groups_only_overlap_for_remote_models(remote):
         "_PaddleOCRVLPipeline",
         "_paddleocr_vl_run_vl_recognition_batches",
         ThreadPoolExecutor=ThreadPoolExecutor,
+        sparse_grid=None,
     )
     gate = Barrier(2)
 

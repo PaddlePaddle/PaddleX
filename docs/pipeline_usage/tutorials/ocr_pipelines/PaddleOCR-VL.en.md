@@ -888,6 +888,8 @@ The command supports the following parameters:
 
 ### 3.2 Client Usage
 
+For ruled tables with many consecutive blank rows, the remote VLM pipeline can optionally verify the row count against the image. Set `PADDLEOCR_SPARSE_GRID_REPAIR=1` in the **pipeline process** before startup, not in the VLM server. It is off by default and does not change the request or response schema. A suspect table can require a location check and, for truncated output, one additional table read. When the image or the check does not support a correction, the pipeline keeps the original output. This option has been tested with PaddleOCR-VL-1.8 and vLLM.
+
 After starting the VLM inference service, the client can call it through PaddleX. Install the client plugin first:
 
 ```bash

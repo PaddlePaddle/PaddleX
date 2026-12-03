@@ -870,6 +870,8 @@ paddlex_genai_server --model_name PaddleOCR-VL-1.8-0.9B --backend vllm --port 81
 
 ### 3.2 客户端使用方法
 
+对存在连续空行的有线表格，远端 VLM 产线可选用原图核验行数。在**产线进程**启动前设置 `PADDLEOCR_SPARSE_GRID_REPAIR=1` 即可，无需配置 VLM 服务。该选项默认关闭，不改变请求或响应格式。可疑表格可能增加一次文字定位核验，遇到解码截断时还可能多做一次表格识别；原图证据不足或核验失败时保留原结果。已在 PaddleOCR-VL-1.8 配合 vLLM 的部署中验证。
+
 启动 VLM 推理服务后，客户端即可通过 PaddleX 调用该服务。在使用前，需要安装客户端插件：
 
 ```bash
