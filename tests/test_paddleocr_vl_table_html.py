@@ -23,7 +23,7 @@ from types import SimpleNamespace
 def test_untokenize_figure_of_table_emits_valid_image_tag():
     source = (
         Path(__file__).resolve().parents[1]
-        / "paddlex/inference/pipelines/paddleocr_vl/uilts.py"
+        / "paddlex/inference/pipelines/paddleocr_vl/utils.py"
     )
     function = next(
         node
