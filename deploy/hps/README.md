@@ -39,6 +39,8 @@ prefill-schedule-interval: 8
 
 以上示例不改变默认 vLLM 版本。使用默认的 vLLM 0.19.0 时，不要传入上述两个参数。
 
+单张 A800 混部时可以在 GPU 版 HPS SDK 启动命令中选择 [PaddleOCR-VL 1.8 A800 配置](./sdk/pipelines/PaddleOCR-VL-1.8/server/profiles/a800/README.md)。
+
 ## 1. 镜像构建
 
 本阶段主要介绍镜像构建的整体流程及关键步骤。

@@ -1,0 +1,9 @@
+dtype: bfloat16
+api-server-count: 2
+kv-cache-memory-bytes: 8589934592
+max-num-batched-tokens: 32768
+no-enable-prefix-caching: true
+mm-processor-cache-gb: 0
+trust-request-mm-kwargs: true
+prefill-schedule-interval: 8
+paddlex-vision-performance: true

@@ -44,6 +44,27 @@ class _SequentialExecutor(object):
 
 
 class TritonPythonModel(BaseTritonPythonModel):
+    @property
+    def pipeline_creation_kwargs(self):
+        parameter = self.triton_model_config.get("parameters", {}).get(
+            "layout_detector_model"
+        )
+        if parameter is None:
+            return super().pipeline_creation_kwargs
+
+        from paddleocr_vl_hps_layout import TritonLayoutDetector
+
+        vlm_config = self.pipeline_config["SubModules"]["VLRecognition"]
+        backend_config = (
+            vlm_config.get("genai_config") or vlm_config.get("engine_config") or {}
+        )
+        if backend_config.get("backend") != "vllm-server":
+            raise ValueError("The A800 HPS profile requires the vllm-server backend")
+        return {
+            "layout_detector": TritonLayoutDetector(parameter["string_value"]),
+            "max_num_pages_per_vlm_batch": 1,
+        }
+
     def initialize(self, args):
         super().initialize(args)
         self.context = {}

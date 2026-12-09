@@ -63,6 +63,20 @@ MAX_NUM_VLM_BATCHES_IN_FLIGHT = 16
 MAX_NUM_PAGES_PER_VLM_BATCH = 8
 
 
+def _layout_detection_options(config):
+    return {
+        key: config[key]
+        for key in (
+            "threshold",
+            "layout_nms",
+            "layout_unclip_ratio",
+            "layout_merge_bboxes_mode",
+            "layout_split_formula",
+        )
+        if config.get(key) is not None
+    }
+
+
 def _is_uniform_image(image):
     """Only discard truly uniform pages; preserve even one-level contrast."""
     return bool(image.size and np.all(image == image[0, 0]))
@@ -83,6 +97,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
         use_hpip: bool = False,
         hpi_config: Optional[Union[Dict[str, Any], HPIConfig]] = None,
         initial_predictor: bool = True,
+        layout_detector=None,
+        max_num_pages_per_vlm_batch: int = MAX_NUM_PAGES_PER_VLM_BATCH,
         **kwargs,
     ) -> None:
         """Initializes the PaddleOCR-VL pipeline.
@@ -99,6 +115,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 HPIP configuration. Defaults to `None`.
             initial_predictor (bool, optional): Whether to initialize predictors.
                 Defaults to `True`.
+            layout_detector (optional): An existing layout predictor with its batch sampler.
+            max_num_pages_per_vlm_batch (int, optional): Page limit for remote VLM batches.
         """
         super().__init__(
             device=device,
@@ -109,6 +127,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
             hpi_config=hpi_config,
             **kwargs,
         )
+
+        if max_num_pages_per_vlm_batch < 1:
+            raise ValueError("max_num_pages_per_vlm_batch must be positive")
+        self.max_num_pages_per_vlm_batch = max_num_pages_per_vlm_batch
 
         if initial_predictor:
             self.use_doc_preprocessor = config.get("use_doc_preprocessor", True)
@@ -138,34 +160,12 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 assert (
                     model_name is not None and model_name in supported_layout_models
                 ), f"model_name must be one of {supported_layout_models}"
-                layout_kwargs = {}
-                if (threshold := layout_det_config.get("threshold", None)) is not None:
-                    layout_kwargs["threshold"] = threshold
-                if (
-                    layout_nms := layout_det_config.get("layout_nms", None)
-                ) is not None:
-                    layout_kwargs["layout_nms"] = layout_nms
-                if (
-                    layout_unclip_ratio := layout_det_config.get(
-                        "layout_unclip_ratio", None
+                if layout_detector is None:
+                    layout_detector = self.create_model(
+                        layout_det_config,
+                        **_layout_detection_options(layout_det_config),
                     )
-                ) is not None:
-                    layout_kwargs["layout_unclip_ratio"] = layout_unclip_ratio
-                if (
-                    layout_merge_bboxes_mode := layout_det_config.get(
-                        "layout_merge_bboxes_mode", None
-                    )
-                ) is not None:
-                    layout_kwargs["layout_merge_bboxes_mode"] = layout_merge_bboxes_mode
-                if (
-                    layout_split_formula := layout_det_config.get(
-                        "layout_split_formula", None
-                    )
-                ) is not None:
-                    layout_kwargs["layout_split_formula"] = layout_split_formula
-                self.layout_det_model = self.create_model(
-                    layout_det_config, **layout_kwargs
-                )
+                self.layout_det_model = layout_detector
 
             self.use_chart_recognition = config.get("use_chart_recognition", False)
             self.use_seal_recognition = config.get("use_seal_recognition", False)
@@ -1248,7 +1248,6 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 maxsize=self.batch_sampler.batch_size * max_num_batches_in_process
             )
             event_shutdown = threading.Event()
-            event_data_loading_done = threading.Event()
             event_cv_processing_done = threading.Event()
             event_vlm_processing_done = threading.Event()
 
@@ -1274,20 +1273,18 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     else:
                         _put_until_shutdown(queue_input, (True, batch_data))
                         del batch_data
-                event_data_loading_done.set()
+                _put_until_shutdown(queue_input, None)
 
             def _worker_cv():
                 while not event_shutdown.is_set():
                     try:
                         item = queue_input.get(timeout=0.5)
                     except queue.Empty:
-                        if event_data_loading_done.is_set():
-                            event_cv_processing_done.set()
-                            _put_until_shutdown(
-                                queue_cv, None
-                            )  # Sentinel to wake VLM worker
-                            break
                         continue
+                    if item is None:
+                        event_cv_processing_done.set()
+                        _put_until_shutdown(queue_cv, None)
+                        break
                     if not item[0]:
                         _put_until_shutdown(queue_cv, item)
                         break
@@ -1323,7 +1320,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             # A batch keeps its slot until its slowest block is done, so with
             # several batches in flight they are kept small as well.
             max_num_vlm_batch_pages = (
-                MAX_NUM_PAGES_PER_VLM_BATCH if vlm_pool is not None else None
+                self.max_num_pages_per_vlm_batch if vlm_pool is not None else None
             )
 
             def _put_vlm_results(merged_results_cv):

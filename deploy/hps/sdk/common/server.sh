@@ -7,11 +7,32 @@ export PADDLEX_HPS_LOGGING_LEVEL='INFO'
 
 export PADDLEX_HPS_PIPELINE_CONFIG_PATH="${PADDLEX_HPS_PIPELINE_CONFIG_PATH:-$(realpath pipeline_config.yaml)}"
 
+case "${PADDLEX_HPS_PROFILE:-}" in
+    "") profile_dir="" ;;
+    a800)
+        profile_dir=profiles/a800
+        if [ ! -d "${profile_dir}/model_repo" ]; then
+            echo "The A800 profile requires the PaddleOCR-VL-1.8 SDK" >&2
+            exit 2
+        fi
+        export PADDLEX_HPS_DEVICE_TYPE=cpu
+        export PADDLE_PDX_CPU_NUM_THREADS="${PADDLE_PDX_CPU_NUM_THREADS:-4}"
+        ;;
+    *)
+        echo "Unknown HPS profile: ${PADDLEX_HPS_PROFILE}" >&2
+        exit 2
+        ;;
+esac
+
 readonly MODEL_REPO_DIR=/paddlex/var/paddlex_model_repo
 
 rm -rf "${MODEL_REPO_DIR}"
 
 cp -r model_repo "${MODEL_REPO_DIR}"
+
+if [ -n "${profile_dir}" ]; then
+    cp -r "${profile_dir}/model_repo/." "${MODEL_REPO_DIR}"
+fi
 
 find "${MODEL_REPO_DIR}" -mindepth 1 -maxdepth 1 -type d -print0 | while IFS= read -r -d '' dir_; do
     if [ ! -f "${dir_}/config.pbtxt" ]; then
