@@ -1031,7 +1031,15 @@ class _PaddleOCRVLPipeline(BasePipeline):
             yield {"error": "the input params for model settings are invalid!"}
 
         if use_queues is None:
-            use_queues = self.use_queues
+            # A single decoded page has no other pages to overlap with.
+            use_queues = self.use_queues and not (
+                isinstance(input, np.ndarray)
+                or (
+                    isinstance(input, list)
+                    and len(input) == 1
+                    and isinstance(input[0], np.ndarray)
+                )
+            )
 
         if vlm_extra_args is None:
             vlm_extra_args = {}

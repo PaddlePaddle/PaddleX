@@ -29,16 +29,22 @@ instances that each accept one request at a time.
    Edit the existing `VLRecognition.genai_config` mapping so its other model
    settings are retained.
 
-3. Set `PADDLEX_HPS_PROFILE=a800` in the standard GPU HPS container launch.
+3. Start the GPU HPS container with `--shm-size=4g` for single-page workloads.
+   The 38 Triton Python instances start at 32 MiB each, about 1.2 GiB in total,
+   and grow in 8 MiB increments for larger payloads. Increase the shared memory
+   allowance for larger inputs or outputs, and size host memory for the model
+   processes in addition to their shared memory.
+
    From the SDK's `server` directory inside the container, run:
 
    ```bash
    PADDLEX_HPS_PROFILE=a800 bash server.sh
    ```
 
-   The launch selects the model repository overlay and defaults to four Paddle
-   CPU threads per instance. Set `PADDLE_PDX_CPU_NUM_THREADS` to tune that
-   value on your host.
+   The launcher defaults to four Paddle CPU threads per instance and sets
+   `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and `MKL_NUM_THREADS` to one
+   unless they are already set. Use `PADDLE_PDX_CPU_NUM_THREADS` to tune
+   Paddle's CPU thread count.
 
 For backlogged single-page requests, start at `--concurrency 54` with the SDK
 batch client. The client returns the Markdown text and images.

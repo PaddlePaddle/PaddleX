@@ -27,7 +27,9 @@ def encode_layout_options(options):
     for name in ("threshold", "layout_unclip_ratio", "layout_merge_bboxes_mode"):
         if isinstance(options.get(name), dict):
             # Keep category IDs as values so JSON preserves their types.
-            per_category[name] = list(options.pop(name).items())
+            per_category[name] = sorted(
+                options.pop(name).items(), key=lambda item: repr(item[0])
+            )
     return json.dumps([options, per_category], sort_keys=True).encode("utf-8")
 
 

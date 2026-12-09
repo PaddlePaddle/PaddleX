@@ -14,6 +14,7 @@
 
 import json
 from collections import defaultdict
+from itertools import chain
 
 import numpy as np
 import triton_python_backend_utils as pb_utils
@@ -45,31 +46,70 @@ class TritonPythonModel:
             layout, **_layout_detection_options(layout)
         )
 
+    def _detect(self, pages, options):
+        results = list(self.predictor([entry[0] for entry in pages], **options))
+        if len(results) != len(pages):
+            raise RuntimeError("Layout detector returned an unexpected page count")
+        for (_, output, index), result in zip(pages, results):
+            # The calling pipeline already has the original image.
+            fields = {k: v for k, v in result.items() if k != "input_img"}
+            output[index, 0] = json.dumps(fields, default=_encode_numpy).encode("utf-8")
+
     def execute(self, requests):
-        outputs = []
-        by_options = defaultdict(list)
-        for request in requests:
-            images = pb_utils.get_input_tensor_by_name(request, "IMAGE").as_numpy()
-            options = pb_utils.get_input_tensor_by_name(request, "OPTIONS").as_numpy()
-            output = np.empty(options.shape, dtype=object)
-            outputs.append(output)
-            for index, image in enumerate(images):
-                by_options[options[index, 0]].append((image, output, index))
+        outputs = [None] * len(requests)
+        errors = {}
+        by_options = defaultdict(lambda: defaultdict(list))
+        for request_id, request in enumerate(requests):
+            try:
+                images = pb_utils.get_input_tensor_by_name(request, "IMAGE").as_numpy()
+                options = pb_utils.get_input_tensor_by_name(
+                    request, "OPTIONS"
+                ).as_numpy()
+                if options.shape != (len(images), 1):
+                    raise ValueError("Each layout image requires one options entry")
+                output = np.empty(options.shape, dtype=object)
+                for index, image in enumerate(images):
+                    by_options[options[index, 0]][request_id].append(
+                        (image, output, index)
+                    )
+                outputs[request_id] = output
+            except Exception as exc:
+                errors[request_id] = exc
 
         for encoded_options, group in by_options.items():
-            options = decode_layout_options(encoded_options)
-            results = list(self.predictor([entry[0] for entry in group], **options))
-            if len(results) != len(group):
-                raise RuntimeError("Layout detector returned an unexpected page count")
-            for (_, output, index), result in zip(group, results):
-                # The calling pipeline already has the original image.
-                fields = {k: v for k, v in result.items() if k != "input_img"}
-                output[index, 0] = json.dumps(fields, default=_encode_numpy).encode(
-                    "utf-8"
-                )
+            active = {
+                request_id: pages
+                for request_id, pages in group.items()
+                if request_id not in errors
+            }
+            if not active:
+                continue
+            try:
+                options = decode_layout_options(encoded_options)
+            except Exception as exc:
+                errors.update(dict.fromkeys(active, exc))
+                continue
+            try:
+                self._detect(list(chain.from_iterable(active.values())), options)
+            except Exception as exc:
+                if len(active) == 1:
+                    errors[next(iter(active))] = exc
+                    continue
+                # A failed shared batch may contain a single bad request.
+                for request_id, pages in active.items():
+                    try:
+                        self._detect(pages, options)
+                    except Exception as request_error:
+                        errors[request_id] = request_error
         return [
-            pb_utils.InferenceResponse(
-                output_tensors=[pb_utils.Tensor("RESULT", output)]
+            (
+                pb_utils.InferenceResponse(
+                    output_tensors=[], error=pb_utils.TritonError(str(errors[index]))
+                )
+                if index in errors
+                else pb_utils.InferenceResponse(
+                    output_tensors=[pb_utils.Tensor("RESULT", output)]
+                )
             )
-            for output in outputs
+            for index, output in enumerate(outputs)
         ]

@@ -109,7 +109,8 @@ def test_vl_sdks_package_shared_split_layout_profile(tmp_path):
         assert f"{server}/model_repo/layout-detector/1/model.py" not in files
 
 
-def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
+@pytest.fixture
+def bls_detector(monkeypatch):
     class Tensor(SimpleNamespace):
         def __init__(self, name, data):
             super().__init__(name=name, data=data)
@@ -120,7 +121,10 @@ def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
     backend = SimpleNamespace(
         Tensor=Tensor,
         get_input_tensor_by_name=lambda request, name: request[name],
-        InferenceResponse=lambda output_tensors: output_tensors[0],
+        InferenceResponse=lambda output_tensors, error=None: SimpleNamespace(
+            output_tensors=output_tensors, error=error
+        ),
+        TritonError=RuntimeError,
     )
     monkeypatch.setitem(sys.modules, "triton_python_backend_utils", backend)
     monkeypatch.setitem(
@@ -175,29 +179,80 @@ def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
         {"boxes": [], "page_id": np.int64(image[0, 0, 0])} for image in images
     )
 
-    def request(values, thresholds):
+    def request(values, options):
         images = np.array([np.full((2, 3, 3), x, dtype=np.uint8) for x in values])
-        options = [
-            [layout["encode_layout_options"]({"threshold": {3: value, "4": 0.5}})]
-            for value in thresholds
+        encoded_options = [
+            [
+                (
+                    value
+                    if isinstance(value, bytes)
+                    else layout["encode_layout_options"](value)
+                )
+            ]
+            for value in options
         ]
         return {
             "IMAGE": Tensor("IMAGE", images),
-            "OPTIONS": Tensor("OPTIONS", np.array(options)),
+            "OPTIONS": Tensor("OPTIONS", np.array(encoded_options, dtype=object)),
         }
 
-    output = model.execute([request([1, 2], [0.3, 0.7]), request([4], [0.3])])
-    assert [
-        [json.loads(row[0])["page_id"] for row in tensor.data] for tensor in output
-    ] == [
+    return model, request
+
+
+def _response_pages(response):
+    return [json.loads(row[0])["page_id"] for row in response.output_tensors[0].data]
+
+
+def test_bls_detector_batches_equivalent_per_class_options(bls_detector):
+    model, request = bls_detector
+    first = {"threshold": {3: 0.3, "3": 0.5}}
+    second = {"threshold": {3: 0.7, "3": 0.5}}
+    reordered = {"threshold": {"3": 0.5, 3: 0.3}}
+    outputs = model.execute(
+        [request([1, 2], [first, second]), request([4], [reordered])]
+    )
+    assert [_response_pages(response) for response in outputs] == [
         [1, 2],
         [4],
     ]
     assert [call.kwargs["threshold"] for call in model.predictor.call_args_list] == [
-        {3: 0.3, "4": 0.5},
-        {3: 0.7, "4": 0.5},
+        first["threshold"],
+        second["threshold"],
     ]
     assert [len(call.args[0]) for call in model.predictor.call_args_list] == [2, 1]
+
+
+def test_bls_detector_isolates_failed_requests(bls_detector):
+    model, request = bls_detector
+
+    def predict(images, **options):
+        for image in images:
+            value = int(image[0, 0, 0])
+            if value == 0:
+                raise ValueError("invalid page")
+            yield {"boxes": [], "page_id": value}
+
+    model.predictor.side_effect = predict
+    options = {"threshold": 0.4}
+    outputs = model.execute(
+        [
+            request([1], [options]),
+            request([0], [options]),
+            request([2], [b"invalid JSON"]),
+            request([3], [options]),
+            request([4], [{"threshold": 0.7}]),
+        ]
+    )
+    assert [_response_pages(outputs[i]) for i in (0, 3, 4)] == [[1], [3], [4]]
+    assert str(outputs[1].error) == "invalid page"
+    assert isinstance(outputs[2].error, RuntimeError)
+    assert [len(call.args[0]) for call in model.predictor.call_args_list] == [
+        3,
+        1,
+        1,
+        1,
+        1,
+    ]
 
 
 @pytest.mark.parametrize(

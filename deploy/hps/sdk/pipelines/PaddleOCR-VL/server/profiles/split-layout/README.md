@@ -33,6 +33,8 @@ predictor uses the engine and batch size from the pipeline configuration.
 Tune the instance counts, GPU placement, preferred batches, and batching delay
 in `profiles/split-layout/model_repo/*/config.pbtxt`. Set
 `PADDLE_PDX_CPU_NUM_THREADS` to adjust the CPU threads per instance.
+The launcher defaults `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and
+`MKL_NUM_THREADS` to one when these variables are unset.
 
 The PaddleOCR-VL 1.8 SDK also includes the `a800` preset. It uses the same
 models and applies its tuned instance and batching configuration over this

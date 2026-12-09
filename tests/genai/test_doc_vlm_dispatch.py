@@ -173,7 +173,10 @@ def test_pipeline_uses_the_resolved_predictor(style):
     assert pipeline._vl_rec_uses_server == (style != "local")
 
 
-def _run_queue_case(process, *, remote=True):
+def _run_queue_case(process, *, remote=True, single_page=None, use_queues=None):
+    class Image(SimpleNamespace):
+        pass
+
     predict = load_method(
         "pipelines/paddleocr_vl/pipeline.py",
         "_PaddleOCRVLPipeline",
@@ -182,7 +185,7 @@ def _run_queue_case(process, *, remote=True):
         Union=Union,
         Optional=Optional,
         Tuple=Tuple,
-        np=SimpleNamespace(ndarray=object),
+        np=SimpleNamespace(ndarray=Image),
         PaddleOCRVLResult=lambda result: result,
         queue=queue,
         threading=threading,
@@ -195,7 +198,7 @@ def _run_queue_case(process, *, remote=True):
         _is_uniform_image=lambda _: False,
     )
 
-    images = [SimpleNamespace(shape=(64, 128), number=i) for i in range(3)]
+    images = [Image(shape=(64, 128), number=i) for i in range(1 if single_page else 3)]
     batches = [
         SimpleNamespace(
             instances=[im],
@@ -240,7 +243,8 @@ def _run_queue_case(process, *, remote=True):
         layout_deform_min_keystone=0,
         get_layout_parsing_results=process,
     )
-    return predict(pipeline, images)
+    input_data = images[0] if single_page == "array" else images
+    return predict(pipeline, input_data, use_queues=use_queues)
 
 
 def test_queued_remote_batches_overlap_but_return_in_input_order():
@@ -282,6 +286,23 @@ def test_queued_local_predictor_stays_serial():
         2,
     ]
     assert len(set(thread_ids)) == 1
+
+
+@pytest.mark.parametrize("single_page", ["array", "list"])
+def test_single_decoded_page_uses_queues_only_when_explicitly_enabled(single_page):
+    caller = threading.get_ident()
+    thread_ids = []
+
+    def process(images, **kwargs):
+        thread_ids.append(threading.get_ident())
+        return [[images[0].number]], [[]], [[]], [[]]
+
+    assert [
+        r["page_index"] for r in _run_queue_case(process, single_page=single_page)
+    ] == [0]
+    assert thread_ids == [caller]
+    list(_run_queue_case(process, single_page=single_page, use_queues=True))
+    assert len(thread_ids) == 2 and thread_ids[1] != caller
 
 
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG"])

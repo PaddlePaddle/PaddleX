@@ -36,7 +36,7 @@ def load_config_module(name):
 
 
 @pytest.mark.parametrize("cuda,xpu", [("12.9", False), (None, True), (None, False)])
-def test_vl18_changes_only_nvidia_vllm_defaults(monkeypatch, cuda, xpu):
+def test_vl18_vllm_defaults(monkeypatch, cuda, xpu):
     deps = ModuleType("paddlex.utils.deps")
     deps.require_deps = Mock()
     monkeypatch.setitem(sys.modules, "paddlex.utils.deps", deps)
@@ -50,6 +50,7 @@ def test_vl18_changes_only_nvidia_vllm_defaults(monkeypatch, cuda, xpu):
     config = load_config_module("paddleocr_vl_18_09b")
 
     expected = base.get_config("vllm")
+    expected.update({"no-enable-prefix-caching": True, "mm-processor-cache-gb": 0})
     if cuda:
         expected.update(
             {
@@ -60,6 +61,23 @@ def test_vl18_changes_only_nvidia_vllm_defaults(monkeypatch, cuda, xpu):
         )
     assert config.get_config("vllm") == expected
     assert config.get_config("sglang") == base.get_config("sglang")
+
+
+@pytest.mark.parametrize(
+    "overrides,expected_flag",
+    [
+        ({}, "--no-enable-prefix-caching"),
+        ({"enable_prefix_caching": True}, "--enable-prefix-caching"),
+        ({"enable-prefix-caching": False}, "--no-enable-prefix-caching"),
+        ({"no-enable-prefix-caching": False}, "--enable-prefix-caching"),
+    ],
+)
+def test_vl18_vllm_prefix_caching_can_be_overridden(overrides, expected_flag):
+    utils = load_config_module("utils")
+    config = utils.merge_vllm_backend_config(
+        {"no-enable-prefix-caching": True}, overrides
+    )
+    assert utils.backend_config_to_args(config) == [expected_flag]
 
 
 @pytest.mark.parametrize(
