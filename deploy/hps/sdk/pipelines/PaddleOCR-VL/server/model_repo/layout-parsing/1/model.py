@@ -18,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from operator import itemgetter
 from typing import Any, Dict, Final, List, Tuple
 
+from paddlex.inference.models.common.genai import uses_server_backend
+from paddlex.inference.pipelines.base import BasePipeline
 from paddlex_hps_server import (
     BaseTritonPythonModel,
     app_common,
@@ -52,14 +54,17 @@ class TritonPythonModel(BaseTritonPythonModel):
         if parameter is None:
             return super().pipeline_creation_kwargs
 
+        vlm_config = self.pipeline_config["SubModules"]["VLRecognition"]
+        engine, _ = BasePipeline._resolve_child_engine(
+            vlm_config, self.pipeline_config.get("engine"), allow_genai=True
+        )
+        if engine != "genai_client" and not (
+            engine is None and uses_server_backend(vlm_config.get("genai_config"))
+        ):
+            raise ValueError("The split layout profile requires a remote VLM backend")
+
         from paddleocr_vl_hps_layout import TritonLayoutDetector
 
-        vlm_config = self.pipeline_config["SubModules"]["VLRecognition"]
-        backend_config = (
-            vlm_config.get("genai_config") or vlm_config.get("engine_config") or {}
-        )
-        if backend_config.get("backend") != "vllm-server":
-            raise ValueError("The A800 HPS profile requires the vllm-server backend")
         return {
             "layout_detector": TritonLayoutDetector(parameter["string_value"]),
             "max_num_pages_per_vlm_batch": 1,

@@ -19,8 +19,7 @@ import numpy as np
 import triton_python_backend_utils as pb_utils
 from paddleocr_vl_hps_layout import decode_layout_options
 
-from paddlex.inference import load_pipeline_config
-from paddlex.inference.models import create_predictor
+from paddlex.inference import create_pipeline, load_pipeline_config
 from paddlex.inference.pipelines.paddleocr_vl.pipeline import _layout_detection_options
 from paddlex_hps_server import env
 
@@ -35,13 +34,15 @@ class TritonPythonModel:
     def initialize(self, args):
         config = load_pipeline_config(env.PIPELINE_CONFIG_PATH)
         layout = config["SubModules"]["LayoutDetection"]
-        self.predictor = create_predictor(
-            model_name=layout["model_name"],
-            model_dir=layout.get("model_dir"),
+        # Resolve the configured layout engine without starting the other models.
+        pipeline = create_pipeline(
+            config=config,
             device=f"gpu:{args['model_instance_device_id']}",
-            batch_size=layout["batch_size"],
-            use_hpip=layout.get("use_hpip", env.USE_HPIP == "1"),
-            **_layout_detection_options(layout),
+            use_hpip=env.USE_HPIP == "1",
+            initial_predictor=False,
+        )
+        self.predictor = pipeline.create_model(
+            layout, **_layout_detection_options(layout)
         )
 
     def execute(self, requests):

@@ -16,7 +16,10 @@ import ast
 import json
 import os
 import runpy
+import shutil
+import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional, Tuple
@@ -27,7 +30,8 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVER = ROOT / "deploy/hps/sdk/pipelines/PaddleOCR-VL-1.8/server"
+SDK = ROOT / "deploy/hps/sdk"
+SERVER = SDK / "pipelines/PaddleOCR-VL/server"
 
 
 @pytest.mark.parametrize(
@@ -71,6 +75,40 @@ def test_hps_image_respects_rectangular_limits(height, width, expected):
     )
 
 
+def test_vl_sdks_package_shared_split_layout_profile(tmp_path):
+    versions = (
+        "PaddleOCR-VL",
+        "PaddleOCR-VL-1.5",
+        "PaddleOCR-VL-1.6",
+        "PaddleOCR-VL-1.8",
+    )
+    shutil.copytree(SDK / "pipelines", tmp_path / "pipelines")
+    shutil.copytree(SDK / "common", tmp_path / "common")
+    shutil.copyfile(
+        ROOT / "paddlex/inference/serving/name_mappings.py",
+        tmp_path / "_name_mappings.py",
+    )
+    subprocess.run(
+        [sys.executable, str(SDK / "scripts/assemble.py"), "--no-client", *versions],
+        cwd=tmp_path,
+        check=True,
+    )
+    for version in versions:
+        name = f"paddlex_hps_{version}_sdk"
+        with tarfile.open(tmp_path / "output" / f"{name}.tar.gz") as archive:
+            files = set(archive.getnames())
+        server = f"{name}/server"
+        profile = f"{server}/profiles/split-layout/model_repo"
+        assert f"{server}/shared_mods/paddleocr_vl_hps_layout.py" in files
+        assert f"{profile}/layout-detector/1/model.py" in files
+        assert f"{profile}/layout-detector/config.pbtxt" in files
+        assert f"{profile}/layout-parsing/config.pbtxt" in files
+        assert (f"{server}/profiles/a800/vllm_config.yaml" in files) == (
+            version == "PaddleOCR-VL-1.8"
+        )
+        assert f"{server}/model_repo/layout-detector/1/model.py" not in files
+
+
 def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
     class Tensor(SimpleNamespace):
         def __init__(self, name, data):
@@ -96,28 +134,45 @@ def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
         SimpleNamespace(DetResult=dict),
     )
     monkeypatch.setitem(sys.modules, "paddlex.inference", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "paddlex.inference.models", SimpleNamespace())
-    sys.modules["paddlex.inference"].load_pipeline_config = Mock()
-    sys.modules["paddlex.inference.models"].create_predictor = Mock()
+    layout_config = {"model_name": "PP-DocLayoutV4", "engine": "paddle_static"}
+    pipeline_config = {"SubModules": {"LayoutDetection": layout_config}}
+    create_pipeline = Mock()
+    sys.modules["paddlex.inference"].load_pipeline_config = Mock(
+        return_value=pipeline_config
+    )
+    sys.modules["paddlex.inference"].create_pipeline = create_pipeline
     monkeypatch.setitem(
         sys.modules,
         "paddlex.inference.pipelines.paddleocr_vl.pipeline",
-        SimpleNamespace(_layout_detection_options=Mock()),
+        SimpleNamespace(
+            _layout_detection_options=Mock(return_value={"threshold": 0.5})
+        ),
     )
-    monkeypatch.setitem(sys.modules, "paddlex_hps_server", SimpleNamespace(env=Mock()))
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex_hps_server",
+        SimpleNamespace(
+            env=SimpleNamespace(PIPELINE_CONFIG_PATH="pipeline.yaml", USE_HPIP="0")
+        ),
+    )
 
     layout = runpy.run_path(str(SERVER / "shared_mods/paddleocr_vl_hps_layout.py"))
     monkeypatch.setitem(
         sys.modules, "paddleocr_vl_hps_layout", SimpleNamespace(**layout)
     )
     namespace = runpy.run_path(
-        str(SERVER / "profiles/a800/model_repo/layout-detector/1/model.py")
+        str(SERVER / "profiles/split-layout/model_repo/layout-detector/1/model.py")
     )
     model = namespace["TritonPythonModel"]()
-    model.predictor = Mock(
-        side_effect=lambda images, **options: (
-            {"boxes": [], "page_id": np.int64(image[0, 0, 0])} for image in images
-        )
+    model.initialize({"model_instance_device_id": "2"})
+    create_pipeline.assert_called_once_with(
+        config=pipeline_config, device="gpu:2", use_hpip=False, initial_predictor=False
+    )
+    create_pipeline.return_value.create_model.assert_called_once_with(
+        layout_config, threshold=0.5
+    )
+    model.predictor.side_effect = lambda images, **options: (
+        {"boxes": [], "page_id": np.int64(image[0, 0, 0])} for image in images
     )
 
     def request(values, thresholds):
@@ -143,3 +198,89 @@ def test_bls_detector_batches_and_preserves_per_class_options(monkeypatch):
         {3: 0.7, "4": 0.5},
     ]
     assert [len(call.args[0]) for call in model.predictor.call_args_list] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    "engine,remote_legacy_config,accepted",
+    [
+        (None, True, True),
+        ("genai_client", False, True),
+        (None, False, False),
+        ("paddle_dynamic", True, False),
+    ],
+)
+def test_split_layout_uses_the_resolved_vlm_engine(
+    monkeypatch, engine, remote_legacy_config, accepted
+):
+    class BaseTritonPythonModel:
+        @property
+        def pipeline_creation_kwargs(self):
+            return {}
+
+    vlm_config = {}
+    if remote_legacy_config:
+        vlm_config["genai_config"] = {
+            "backend": "sglang-server",
+            "server_url": "http://localhost:8080/v1",
+        }
+    resolve_child_engine = Mock(return_value=(engine, False))
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex.inference.pipelines.base",
+        SimpleNamespace(
+            BasePipeline=SimpleNamespace(_resolve_child_engine=resolve_child_engine)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex.inference.models.common.genai",
+        SimpleNamespace(uses_server_backend=Mock(return_value=remote_legacy_config)),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex_hps_server",
+        SimpleNamespace(
+            BaseTritonPythonModel=BaseTritonPythonModel,
+            app_common=Mock(),
+            logging=Mock(),
+            protocol=Mock(),
+            schemas=Mock(),
+            utils=Mock(),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex_hps_server.storage",
+        SimpleNamespace(SupportsGetURL=object, create_storage=Mock()),
+    )
+    detector = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "paddleocr_vl_hps_layout",
+        SimpleNamespace(TritonLayoutDetector=detector),
+    )
+    namespace = runpy.run_path(str(SERVER / "model_repo/layout-parsing/1/model.py"))
+    model = namespace["TritonPythonModel"]()
+    model.pipeline_config = {
+        "engine": "paddle_dynamic",
+        "SubModules": {"VLRecognition": vlm_config},
+    }
+    model.triton_model_config = {}
+    assert model.pipeline_creation_kwargs == {}
+    resolve_child_engine.assert_not_called()
+    model.triton_model_config = {
+        "parameters": {"layout_detector_model": {"string_value": "layout-detector"}}
+    }
+    if accepted:
+        assert model.pipeline_creation_kwargs == {
+            "layout_detector": detector.return_value,
+            "max_num_pages_per_vlm_batch": 1,
+        }
+        detector.assert_called_once_with("layout-detector")
+    else:
+        with pytest.raises(ValueError, match="requires a remote VLM backend"):
+            model.pipeline_creation_kwargs
+        detector.assert_not_called()
+    resolve_child_engine.assert_called_once_with(
+        vlm_config, "paddle_dynamic", allow_genai=True
+    )
