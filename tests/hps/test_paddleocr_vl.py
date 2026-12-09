@@ -222,14 +222,20 @@ def test_bls_detector_batches_equivalent_per_class_options(bls_detector):
     assert [len(call.args[0]) for call in model.predictor.call_args_list] == [2, 1]
 
 
-def test_bls_detector_isolates_failed_requests(bls_detector):
+@pytest.mark.parametrize(
+    "error_args,expected_error",
+    [(("invalid page",), "invalid page"), ((), "ValueError")],
+)
+def test_bls_detector_isolates_failed_requests(
+    bls_detector, error_args, expected_error
+):
     model, request = bls_detector
 
     def predict(images, **options):
         for image in images:
             value = int(image[0, 0, 0])
             if value == 0:
-                raise ValueError("invalid page")
+                raise ValueError(*error_args)
             yield {"boxes": [], "page_id": value}
 
     model.predictor.side_effect = predict
@@ -244,7 +250,7 @@ def test_bls_detector_isolates_failed_requests(bls_detector):
         ]
     )
     assert [_response_pages(outputs[i]) for i in (0, 3, 4)] == [[1], [3], [4]]
-    assert str(outputs[1].error) == "invalid page"
+    assert str(outputs[1].error) == expected_error
     assert isinstance(outputs[2].error, RuntimeError)
     assert [len(call.args[0]) for call in model.predictor.call_args_list] == [
         3,

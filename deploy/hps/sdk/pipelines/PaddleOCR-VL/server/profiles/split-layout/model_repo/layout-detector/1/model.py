@@ -104,7 +104,10 @@ class TritonPythonModel:
         return [
             (
                 pb_utils.InferenceResponse(
-                    output_tensors=[], error=pb_utils.TritonError(str(errors[index]))
+                    output_tensors=[],
+                    error=pb_utils.TritonError(
+                        str(errors[index]) or type(errors[index]).__name__
+                    ),
                 )
                 if index in errors
                 else pb_utils.InferenceResponse(
