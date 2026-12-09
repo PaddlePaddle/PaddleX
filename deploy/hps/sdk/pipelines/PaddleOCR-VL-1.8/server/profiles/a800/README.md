@@ -29,11 +29,11 @@ instances that each accept one request at a time.
    Edit the existing `VLRecognition.genai_config` mapping so its other model
    settings are retained.
 
-3. Start the GPU HPS container with `--shm-size=4g` for single-page workloads.
-   The 38 Triton Python instances start at 32 MiB each, about 1.2 GiB in total,
-   and grow in 8 MiB increments for larger payloads. Increase the shared memory
-   allowance for larger inputs or outputs, and size host memory for the model
-   processes in addition to their shared memory.
+3. Start the GPU HPS container with `--shm-size=8g` for single-page workloads.
+   The 38 Triton Python instances initially reserve 100 MiB each, about
+   3.7 GiB in total, and can grow in 10 MiB increments for larger payloads.
+   Increase the shared memory allowance for larger inputs or outputs, and
+   size host memory for the model processes in addition to their shared memory.
 
    From the SDK's `server` directory inside the container, run:
 

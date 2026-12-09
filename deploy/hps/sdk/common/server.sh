@@ -7,9 +7,6 @@ export PADDLEX_HPS_LOGGING_LEVEL='INFO'
 
 export PADDLEX_HPS_PIPELINE_CONFIG_PATH="${PADDLEX_HPS_PIPELINE_CONFIG_PATH:-$(realpath pipeline_config.yaml)}"
 
-shm_default_bytes=$((100 * 1024 * 1024))
-shm_growth_bytes=$((10 * 1024 * 1024))
-
 case "${PADDLEX_HPS_PROFILE:-}" in
     "") profile_dir="" ;;
     split-layout|a800)
@@ -23,10 +20,6 @@ case "${PADDLEX_HPS_PROFILE:-}" in
         export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
         export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
         export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-        if [ "${PADDLEX_HPS_PROFILE}" = a800 ]; then
-            shm_default_bytes=$((32 * 1024 * 1024))
-            shm_growth_bytes=$((8 * 1024 * 1024))
-        fi
         ;;
     *)
         echo "Unknown HPS profile: ${PADDLEX_HPS_PROFILE}" >&2
@@ -62,5 +55,5 @@ if [ -d shared_mods ]; then
 fi
 
 exec tritonserver --model-repository="${MODEL_REPO_DIR}" \
-    --backend-config="python,shm-default-byte-size=${shm_default_bytes},shm-growth-byte-size=${shm_growth_bytes}" \
+    --backend-config=python,shm-default-byte-size=104857600,shm-growth-byte-size=10485760 \
     --log-info=1 --log-warning=1 --log-error=1
