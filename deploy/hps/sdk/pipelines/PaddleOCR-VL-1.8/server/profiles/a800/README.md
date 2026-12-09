@@ -4,7 +4,8 @@ Use this profile for a GPU deployment on a single A800 with the VLM on the same
 GPU. The SDK and HPS image should be built from the same PaddleX revision. The
 preset applies its model configuration over the SDK's `split-layout` profile.
 It runs one GPU layout detector with dynamic batching and 36 CPU layout parsing
-instances that each accept one request at a time.
+instances that each accept one request at a time. The detector prefers batches
+of four pages and caps the extra wait for batching at 20 ms.
 
 1. Start the VLM using vLLM 0.33.0 and a compatible CUDA runtime. The included
    YAML uses 8 GiB of KV cache and enables HPS image processing parameters.
