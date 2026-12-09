@@ -28,6 +28,7 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
+from PIL import ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK = ROOT / "deploy/hps/sdk"
@@ -134,8 +135,8 @@ def bls_detector(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "paddlex.inference.models.object_detection.result",
-        SimpleNamespace(DetResult=dict),
+        "paddlex.inference.models.layout_analysis.result",
+        SimpleNamespace(LayoutAnalysisResult=dict),
     )
     monkeypatch.setitem(sys.modules, "paddlex.inference", SimpleNamespace())
     layout_config = {"model_name": "PP-DocLayoutV4", "engine": "paddle_static"}
@@ -259,6 +260,99 @@ def test_bls_detector_isolates_failed_requests(
         1,
         1,
     ]
+
+
+@pytest.fixture
+def layout_renderers(monkeypatch):
+    class Result(dict):
+        @property
+        def img(self):
+            return self._to_img()
+
+    # Load the real renderers without the rest of the inference runtime.
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex.inference.common.result",
+        SimpleNamespace(BaseCVResult=Result, JsonMixin=object),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex.utils.deps",
+        SimpleNamespace(
+            function_requires_deps=lambda *_: lambda fn: fn,
+            is_dep_available=lambda _: True,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules, "paddlex.utils.fonts", SimpleNamespace(PINGFANG_FONT=Mock())
+    )
+    colormap = runpy.run_path(str(ROOT / "paddlex/inference/utils/color_map.py"))
+    monkeypatch.setitem(
+        sys.modules, "paddlex.inference.utils.color_map", SimpleNamespace(**colormap)
+    )
+    font = ImageFont.load_default()
+    monkeypatch.setattr(ImageFont, "truetype", lambda *args, **kwargs: font)
+
+    classes = []
+    for model, name in (
+        ("layout_analysis", "LayoutAnalysisResult"),
+        ("object_detection", "DetResult"),
+    ):
+        module = f"paddlex.inference.models.{model}.result"
+        scope = runpy.run_path(
+            str(ROOT / f"paddlex/inference/models/{model}/result.py"), run_name=module
+        )
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**scope))
+        classes.append(scope[name])
+    return classes
+
+
+@pytest.mark.parametrize("geometry", ["quad", "polygon_points"])
+def test_bls_layout_visualization_matches_original(
+    monkeypatch, bls_detector, layout_renderers, geometry
+):
+    model, _ = bls_detector
+    layout_result, det_result = layout_renderers
+    image = np.full((480, 640, 3), 255, dtype=np.uint8)
+    result = {
+        "input_img": image,
+        "boxes": [
+            {
+                "cls_id": 0,
+                "label": "text",
+                "score": 0.95,
+                "coordinate": [84, 88, 368, 310],
+                geometry: [[108, 88], [368, 102], [343, 287], [84, 310]],
+                "order": 7,
+            }
+        ],
+    }
+    model.predictor.side_effect = None
+    model.predictor.return_value = [layout_result(result)]
+
+    def inference_request(inputs, **kwargs):
+        response = model.execute([{tensor.name: tensor for tensor in inputs}])[0]
+        response.has_error = lambda: response.error is not None
+        return SimpleNamespace(exec=lambda: response)
+
+    backend = sys.modules["triton_python_backend_utils"]
+    monkeypatch.setattr(backend, "InferenceRequest", inference_request, raising=False)
+    monkeypatch.setattr(
+        backend,
+        "get_output_tensor_by_name",
+        lambda response, name: next(
+            t for t in response.output_tensors if t.name == name
+        ),
+        raising=False,
+    )
+    adapter = runpy.run_path(str(SERVER / "shared_mods/paddleocr_vl_hps_layout.py"))
+    returned = next(adapter["TritonLayoutDetector"]("layout-detector")([image]))
+    expected = np.asarray(layout_result(result).img["res"])
+    assert not np.array_equal(expected, np.asarray(det_result(result).img["res"]))
+    actual = np.asarray(returned.img["res"])
+    np.testing.assert_array_equal(actual, expected)
+    # The reading-order annotation sits to the right of the box.
+    assert np.any(actual[:, 370:] != 255)
 
 
 @pytest.mark.parametrize(

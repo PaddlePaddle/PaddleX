@@ -18,7 +18,7 @@ import numpy as np
 import triton_python_backend_utils as pb_utils
 
 from paddlex.inference.common.batch_sampler import ImageBatchSampler
-from paddlex.inference.models.object_detection.result import DetResult
+from paddlex.inference.models.layout_analysis.result import LayoutAnalysisResult
 
 
 def encode_layout_options(options):
@@ -65,4 +65,4 @@ class TritonLayoutDetector:
             output = pb_utils.get_output_tensor_by_name(response, "RESULT")
             result = json.loads(output.as_numpy()[0, 0])
             result["input_img"] = image
-            yield DetResult(result)
+            yield LayoutAnalysisResult(result)
