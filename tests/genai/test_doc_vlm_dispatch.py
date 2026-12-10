@@ -153,6 +153,7 @@ def test_pipeline_uses_the_resolved_predictor(style):
         DEFAULT_MIN_ROLL=0,
         DEFAULT_MIN_SHEAR=0,
         DEFAULT_MIN_KEYSTONE=0,
+        MAX_NUM_PAGES_PER_VLM_BATCH=8,
     )
     exec(
         compile(
@@ -172,7 +173,10 @@ def test_pipeline_uses_the_resolved_predictor(style):
     assert pipeline._vl_rec_uses_server == (style != "local")
 
 
-def _run_queue_case(process, *, remote=True):
+def _run_queue_case(process, *, remote=True, single_page=None, use_queues=None):
+    class Image(SimpleNamespace):
+        pass
+
     predict = load_method(
         "pipelines/paddleocr_vl/pipeline.py",
         "_PaddleOCRVLPipeline",
@@ -181,7 +185,7 @@ def _run_queue_case(process, *, remote=True):
         Union=Union,
         Optional=Optional,
         Tuple=Tuple,
-        np=SimpleNamespace(ndarray=object),
+        np=SimpleNamespace(ndarray=Image),
         PaddleOCRVLResult=lambda result: result,
         queue=queue,
         threading=threading,
@@ -191,11 +195,10 @@ def _run_queue_case(process, *, remote=True):
         ThreadPoolExecutor=ThreadPoolExecutor,
         logging=Mock(),
         MAX_NUM_VLM_BATCHES_IN_FLIGHT=2,
-        MAX_NUM_PAGES_PER_VLM_BATCH=1,
         _is_uniform_image=lambda _: False,
     )
 
-    images = [SimpleNamespace(shape=(64, 128), number=i) for i in range(3)]
+    images = [Image(shape=(64, 128), number=i) for i in range(1 if single_page else 3)]
     batches = [
         SimpleNamespace(
             instances=[im],
@@ -230,6 +233,7 @@ def _run_queue_case(process, *, remote=True):
         check_model_settings_valid=lambda _: True,
         use_queues=True,
         _vl_rec_uses_server=remote,
+        max_num_pages_per_vlm_batch=1,
         batch_sampler=Sampler(),
         img_reader=lambda x: x,
         vl_rec_model=SimpleNamespace(batch_sampler=SimpleNamespace(batch_size=1)),
@@ -239,7 +243,8 @@ def _run_queue_case(process, *, remote=True):
         layout_deform_min_keystone=0,
         get_layout_parsing_results=process,
     )
-    return predict(pipeline, images)
+    input_data = images[0] if single_page == "array" else images
+    return predict(pipeline, input_data, use_queues=use_queues)
 
 
 def test_queued_remote_batches_overlap_but_return_in_input_order():
@@ -281,3 +286,68 @@ def test_queued_local_predictor_stays_serial():
         2,
     ]
     assert len(set(thread_ids)) == 1
+
+
+@pytest.mark.parametrize("single_page", ["array", "list"])
+def test_single_decoded_page_uses_queues_only_when_explicitly_enabled(single_page):
+    caller = threading.get_ident()
+    thread_ids = []
+
+    def process(images, **kwargs):
+        thread_ids.append(threading.get_ident())
+        return [[images[0].number]], [[]], [[]], [[]]
+
+    assert [
+        r["page_index"] for r in _run_queue_case(process, single_page=single_page)
+    ] == [0]
+    assert thread_ids == [caller]
+    list(_run_queue_case(process, single_page=single_page, use_queues=True))
+    assert len(thread_ids) == 2 and thread_ids[1] != caller
+
+
+@pytest.mark.parametrize("image_format", ["JPEG", "PNG"])
+def test_encode_vlm_bgr_crop(image_format, monkeypatch):
+    import base64
+    import io
+
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    build_specs = load_method(
+        "models/doc_vlm/predictor.py",
+        "DocVLMGenAIClientPredictor",
+        "_doc_vlm_genai_build_request_specs",
+        base64=base64,
+        io=io,
+        np=np,
+    )
+    image = np.full((16, 16, 3), [20, 40, 200], dtype=np.uint8)[:, ::2]
+    encode = Mock(wraps=cv2.imencode)
+    monkeypatch.setattr(cv2, "imencode", encode)
+    ((messages, _),) = build_specs(
+        SimpleNamespace(model_name="PaddleOCR-VL-1.8-0.9B"),
+        SimpleNamespace(backend="vllm-server"),
+        [{"image": image, "query": "OCR:"}],
+        image_format,
+        16,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    data_url = messages[0]["content"][0]["image_url"]["url"]
+    header, payload = data_url.split(",", 1)
+    assert header == f"data:image/{image_format.lower()};base64"
+    with Image.open(io.BytesIO(base64.b64decode(payload))) as decoded:
+        assert decoded.format == image_format
+        np.testing.assert_allclose(
+            np.asarray(decoded).mean(axis=(0, 1)), [200, 40, 20], atol=2
+        )
+    if image_format == "JPEG":
+        assert encode.call_args.args[1] is image
+        assert encode.call_args.args[2] == [cv2.IMWRITE_JPEG_QUALITY, 75]
+    else:
+        encode.assert_not_called()

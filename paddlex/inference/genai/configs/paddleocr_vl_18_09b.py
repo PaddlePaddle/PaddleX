@@ -23,6 +23,8 @@ def get_config(backend):
     if backend == "vllm":
         import torch
 
+        # Most layout crops are unique, so the OCR serving defaults skip these caches.
+        config.update({"no-enable-prefix-caching": True, "mm-processor-cache-gb": 0})
         if torch.version.cuda is not None:
             config.update(
                 {
