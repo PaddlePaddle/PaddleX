@@ -142,6 +142,12 @@ class PipelineWrapper(Generic[PipelineT]):
                 self._loop.call_soon_threadsafe(fut.set_exception, e)
             finally:
                 self._queue.task_done()
+                # The worker thread is long-lived and blocks in
+                # `self._queue.get()` above between requests. Its frame
+                # locals would otherwise keep the last request's input
+                # (`args`, `item`) and output or exception (`result`, `fut`)
+                # alive until the next request replaces them.
+                item = func = args = kwargs = fut = result = None
 
 
 @class_requires_deps("aiohttp")
