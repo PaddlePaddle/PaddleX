@@ -14,6 +14,9 @@
 
 import warnings
 
+from paddlex.inference.serving.app_shared.document_export import (
+    filter_paddleocr_vl_markdown_images,
+)
 from paddlex_hps_server import (
     BaseTritonPythonModel,
     app_common,
@@ -103,7 +106,15 @@ class TritonPythonModel(BaseTritonPythonModel):
             )
             layout_parsing_result["markdown"] = dict(
                 text=md_data["markdown_texts"],
-                images=markdown_images if input.returnMarkdownImages else None,
+                images=(
+                    filter_paddleocr_vl_markdown_images(
+                        markdown_images,
+                        restructured_results[0],
+                        md_data["markdown_texts"],
+                    )
+                    if input.returnMarkdownImages
+                    else None
+                ),
             )
             if app_common.normalize_output_formats(input.outputFormats):
                 res_obj = restructured_results[0]
@@ -133,7 +144,9 @@ class TritonPythonModel(BaseTritonPythonModel):
                 layout_parsing_result["markdown"] = dict(
                     text=md_data["markdown_texts"],
                     images=(
-                        old_page.markdownImages
+                        filter_paddleocr_vl_markdown_images(
+                            old_page.markdownImages, new_res, md_data["markdown_texts"]
+                        )
                         if input.returnMarkdownImages
                         else None
                     ),

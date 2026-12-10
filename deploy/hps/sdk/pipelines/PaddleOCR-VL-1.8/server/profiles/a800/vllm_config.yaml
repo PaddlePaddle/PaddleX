@@ -1,0 +1,6 @@
+dtype: bfloat16
+api-server-count: 2
+kv-cache-memory-bytes: 8589934592
+trust-request-mm-kwargs: true
+prefill-schedule-interval: 8
+paddlex-vision-performance: true
