@@ -12,13 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from paddlex import create_pipeline, paddlex_cli
 from paddlex.inference import load_pipeline_config
 from paddlex.inference.pipelines.paddleocr_vl.pipeline import _PaddleOCRVLPipeline
+from paddlex.utils import deps
 
 
 @pytest.fixture
@@ -76,9 +79,37 @@ def test_formula_crop_config_and_explicit_override(recognizer, enabled):
     _check_formula(pipeline, recognizer, enabled)
     _check_formula(pipeline, recognizer, not enabled, use_crop_margin=not enabled)
 
-    pipeline = _PaddleOCRVLPipeline(config, use_crop_margin=not enabled)
-    _check_formula(pipeline, recognizer, not enabled)
-    _check_formula(pipeline, recognizer, enabled, use_crop_margin=enabled)
+
+@pytest.mark.parametrize(
+    "name,enabled", [("PaddleOCR-VL-1.6", False), ("PaddleOCR-VL-1.8", True)]
+)
+def test_create_pipeline_overrides_formula_crop_default(
+    monkeypatch, recognizer, name, enabled
+):
+    # The stub recognizer does not need the full OCR extra.
+    monkeypatch.setattr(deps, "require_extra", Mock())
+    pipeline = create_pipeline(name, device="cpu", use_crop_margin=enabled)
+    _check_formula(pipeline, recognizer, enabled, use_layout_detection=False)
+    _check_formula(
+        pipeline,
+        recognizer,
+        not enabled,
+        use_layout_detection=False,
+        use_crop_margin=not enabled,
+    )
+    _check_formula(pipeline, recognizer, enabled, use_layout_detection=False)
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_cli_forwards_crop_margin(monkeypatch, enabled):
+    argv = ["paddlex", "--pipeline", "PaddleOCR-VL-1.8", "--input", "page.png"]
+    if enabled is not None:
+        argv.extend(["--use_crop_margin", str(enabled)])
+    monkeypatch.setattr(sys, "argv", argv)
+    predict = Mock()
+    monkeypatch.setattr(paddlex_cli, "pipeline_predict", predict)
+    paddlex_cli.main()
+    assert predict.call_args.kwargs["use_crop_margin"] is enabled
 
 
 @pytest.mark.parametrize("enabled", [False, True])

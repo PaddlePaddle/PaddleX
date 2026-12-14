@@ -311,6 +311,12 @@ In PaddleX, use `create_pipeline()` to create a PaddleOCR-VL series pipeline obj
 <td><code>dict|None</code></td>
 <td><code>None</code></td>
 </tr>
+<tr>
+<td><code>use_crop_margin</code></td>
+<td>Set whether this pipeline trims blank margins from formula images before recognition. Pass <code>True</code> or <code>False</code> to override the setting in YAML or <code>config</code>. <code>None</code> uses the pipeline configuration. If the setting is absent, trimming defaults to off for VL-1.8 and on for earlier versions.</td>
+<td><code>bool|None</code></td>
+<td><code>None</code></td>
+</tr>
 </tbody>
 </table>
 
@@ -406,7 +412,7 @@ In PaddleX, use `create_pipeline()` to create a PaddleOCR-VL series pipeline obj
 </tr>
 <tr>
 <td><code>use_crop_margin</code></td>
-<td>Trim blank margins from formula images before recognition while preserving the original layout boxes. <code>None</code> uses the pipeline setting. The argument to <code>create_pipeline</code> takes precedence over the pipeline YAML. Trimming defaults to off for VL-1.8 and on for earlier versions.</td>
+<td>Override formula margin trimming for this call only. The original layout boxes stay unchanged. Omit the argument or pass <code>None</code> to use the setting resolved by <code>create_pipeline()</code>.</td>
 <td><code>bool|None</code></td>
 <td><code>None</code></td>
 </tr>

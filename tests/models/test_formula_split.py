@@ -1166,22 +1166,26 @@ def test_pipeline_layout_split_formula_config_precedence(
         assert layout_call_kwargs[0]["layout_split_formula"] is expected_call
 
 
-def test_serving_schema_cli_and_predictor_expose_layout_split_formula():
+@pytest.mark.parametrize(
+    "option,field",
+    [
+        ("layout_split_formula", "layoutSplitFormula"),
+        ("use_crop_margin", "useCropMargin"),
+    ],
+)
+def test_vl_formula_options_in_serving_and_cli(option, field):
     import ast
-    import inspect
 
-    from paddlex.inference.models.layout_analysis.predictor import (
-        LayoutAnalysisRunnerPredictor,
-        LayoutAnalysisTransformersPredictor,
-    )
     from paddlex.utils.deps import is_serving_plugin_available
     from paddlex.utils.pipeline_arguments import PIPELINE_ARGUMENTS
 
     if is_serving_plugin_available():
         from paddlex.inference.serving.schemas.paddleocr_vl import InferRequest
 
-        req = InferRequest(file="dummy.png", layoutSplitFormula=True)
-        assert req.layoutSplitFormula is True
+        assert getattr(InferRequest(file="dummy.png"), field) is None
+        for value in (True, False, None):
+            req = InferRequest(file="dummy.png", **{field: value})
+            assert getattr(req, field) is value
     else:
         schema_src = (
             Path(__file__).parents[2]
@@ -1198,7 +1202,7 @@ def test_serving_schema_cli_and_predictor_expose_layout_split_formula():
             for stmt in infer_cls.body
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
         }
-        assert "layoutSplitFormula" in field_names
+        assert field in field_names
 
     # The serving app must forward the request field to pipeline.infer().
     app_src = (
@@ -1212,18 +1216,25 @@ def test_serving_schema_cli_and_predictor_expose_layout_split_formula():
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "infer"
         for kw in node.keywords
-        if kw.arg == "layout_split_formula"
+        if kw.arg == option
     ]
     assert len(forwarded) == 1
     assert isinstance(forwarded[0], ast.Attribute)
     assert isinstance(forwarded[0].value, ast.Name)
-    assert (forwarded[0].value.id, forwarded[0].attr) == (
-        "request",
-        "layoutSplitFormula",
-    )
+    assert (forwarded[0].value.id, forwarded[0].attr) == ("request", field)
 
     vl_args = {arg["name"] for arg in PIPELINE_ARGUMENTS["PaddleOCR-VL"]}
-    assert "--layout_split_formula" in vl_args
+    assert f"--{option}" in vl_args
+
+
+def test_predictors_expose_layout_split_formula():
+    import inspect
+
+    from paddlex.inference.models.layout_analysis.predictor import (
+        LayoutAnalysisRunnerPredictor,
+        LayoutAnalysisTransformersPredictor,
+    )
+
     assert (
         "layout_split_formula"
         in inspect.signature(LayoutAnalysisRunnerPredictor.__init__).parameters

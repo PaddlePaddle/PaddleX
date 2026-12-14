@@ -307,6 +307,12 @@ for res in output:
 <td><code>dict|None</code></td>
 <td><code>None</code></td>
 </tr>
+<tr>
+<td><code>use_crop_margin</code></td>
+<td>设置该产线实例在识别公式前是否裁去图片四周的空白。显式传入 <code>True</code> 或 <code>False</code> 可覆盖 YAML 或 <code>config</code> 中的同名设置。<code>None</code> 沿用产线配置。配置未指定时，VL-1.8 默认关闭，早期版本默认开启。</td>
+<td><code>bool|None</code></td>
+<td><code>None</code></td>
+</tr>
 </tbody>
 </table>
 
@@ -405,7 +411,7 @@ for res in output:
 </tr>
 <tr>
 <td><code>use_crop_margin</code></td>
-<td>仅裁去送入识别模型的公式图片四周的空白，保留原始版面框。<code>None</code> 沿用初始化设置。初始化时，<code>create_pipeline</code> 的同名参数优先于产线 YAML 配置。VL-1.8 默认关闭，早期版本默认开启。</td>
+<td>仅对本次调用设置是否裁去公式图片四周的空白，原始版面框保持不变。省略或传入 <code>None</code> 时沿用 <code>create_pipeline()</code> 确定的设置。</td>
 <td><code>bool|None</code></td>
 <td><code>None</code></td>
 </tr>
