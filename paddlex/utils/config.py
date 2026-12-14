@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import argparse
+import ast
 import copy
 import os
 
@@ -114,14 +115,14 @@ def override(dl, ks, v):
         to bool type if it means True or False,
         to int type if it can be eval().
         """
-        if s in ("None"):
+        if s == "None":
             return None
         elif s in ("TRUE", "True", "true", "T", "t"):
             return True
         elif s in ("FALSE", "False", "false", "F", "f"):
             return False
         try:
-            return eval(v)
+            return ast.literal_eval(s)
         except Exception:
             return s
 
