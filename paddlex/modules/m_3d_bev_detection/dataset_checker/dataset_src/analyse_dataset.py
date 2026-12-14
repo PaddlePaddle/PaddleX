@@ -14,7 +14,6 @@
 
 
 import os
-import pickle
 import platform
 from collections import defaultdict
 
@@ -22,6 +21,7 @@ import numpy as np
 
 from paddlex.utils.deps import function_requires_deps, is_dep_available
 from paddlex.utils.fonts import PINGFANG_FONT
+from paddlex.utils.safe_pickle import safe_pickle_load
 
 if is_dep_available("matplotlib"):
     import matplotlib.pyplot as plt
@@ -36,8 +36,7 @@ def deep_analyse(dataset_dir, output):
     class_name_val = defaultdict(int)
     for tag in tags:
         anno_file = os.path.join(dataset_dir, f"nuscenes_infos_{tag}.pkl")
-        with open(anno_file, "rb") as f:
-            datas = pickle.load(f)
+        datas = safe_pickle_load(anno_file)
         data_infos = datas["infos"]
         for item in data_infos:
             gts = item["gt_names"]

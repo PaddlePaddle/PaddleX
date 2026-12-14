@@ -13,10 +13,10 @@
 # limitations under the License.
 
 import os.path as osp
-import pickle
 
 from .....utils.errors import DatasetFileNotFoundError
 from .....utils.misc import abspath
+from .....utils.safe_pickle import safe_pickle_load
 
 
 def check(dataset_dir):
@@ -95,7 +95,7 @@ def get_data(ann_file, max_sample_num):
 
 
 def data_infos(ann_file, max_sample_num):
-    data = pickle.load(open(ann_file, "rb"))
+    data = safe_pickle_load(ann_file)
     data_infos = list(sorted(data["infos"], key=lambda e: e["timestamp"]))
     data_infos = data_infos[:max_sample_num]
     return data_infos

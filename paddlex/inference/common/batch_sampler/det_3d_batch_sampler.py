@@ -12,16 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import inspect
 import os
-import pickle
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Union
 
 from ....utils import logging
 from ....utils.cache import CACHE_DIR
 from ....utils.download import download
+from ....utils.safe_pickle import safe_pickle_load
 from .base_batch_sampler import BaseBatchSampler
+
+# `filter` was added to `TarFile.extractall` in the security backports
+# (3.8.17 / 3.9.17 / 3.10.12 / 3.11.4) and to 3.12+.
+_TAR_FILTER_SUPPORTED = (
+    "filter" in inspect.signature(tarfile.TarFile.extractall).parameters
+)
 
 
 class Det3DBatchSampler(BaseBatchSampler):
@@ -65,7 +72,7 @@ class Det3DBatchSampler(BaseBatchSampler):
         Returns:
             list[dict]: List of annotations sorted by timestamps.
         """
-        data = pickle.load(open(ann_file, "rb"))
+        data = safe_pickle_load(ann_file)
         data_infos = list(sorted(data["infos"], key=lambda e: e["timestamp"]))
         # append root_dir to image and lidar filepaths
         for item in data_infos:
@@ -126,18 +133,55 @@ class Det3DBatchSampler(BaseBatchSampler):
             "rand batch is not supported for 3D detection annotation data"
         )
 
+    @staticmethod
+    def _validate_member(member: tarfile.TarInfo, extract_root: str) -> str:
+        """Reject archive members that could write outside `extract_root`.
+
+        Returns:
+            str: The top-level directory name of the member.
+        """
+        name = member.name
+        if member.issym() or member.islnk():
+            raise ValueError(f"Links are not allowed in the archive: {name}")
+        if member.ischr() or member.isblk() or member.isfifo():
+            raise ValueError(f"Device files are not allowed in the archive: {name}")
+
+        # `parts` is empty for names that normalize away, e.g. "", "." and "./."
+        parts = PurePosixPath(name).parts
+        if not parts:
+            raise ValueError("Archive member has an empty name.")
+        if name.startswith("/") or PurePosixPath(name).is_absolute():
+            raise ValueError(f"Absolute paths are not allowed in the archive: {name}")
+        if ".." in parts:
+            raise ValueError(f"Path traversal is not allowed in the archive: {name}")
+        if "\\" in name or (len(parts[0]) == 2 and parts[0][1] == ":"):
+            raise ValueError(f"Invalid path in the archive: {name}")
+
+        dest = os.path.realpath(os.path.join(extract_root, *parts))
+        if dest != extract_root and not dest.startswith(extract_root + os.sep):
+            raise ValueError(f"Archive member escapes the extraction directory: {name}")
+
+        return parts[0]
+
     def extract_tar(self, tar_path, extract_path="."):
+        extract_root = os.path.realpath(extract_path)
         try:
-            memdirs = set()
             with tarfile.open(tar_path, "r") as tar:
-                for member in tar.getmembers():
-                    memdir = member.name.split("/")[0]
-                    memdirs.add(memdir)
-                    tar.extract(member, path=extract_path)
-                logging.info(f"file extract to {extract_path}")
-            assert (
-                len(memdirs) == 1
-            ), "Only one base directory is allowed for 3d bev dataset!"
+                members = tar.getmembers()
+                # Validate every member up front: once extraction starts, files
+                # are already on disk and cannot be un-written by a late check.
+                memdirs = {self._validate_member(m, extract_root) for m in members}
+                # An explicit raise, not `assert`: `python -O` strips asserts,
+                # which would let the archive through unchecked.
+                if len(memdirs) != 1:
+                    raise ValueError(
+                        "Only one base directory is allowed for 3d bev dataset!"
+                    )
+                if _TAR_FILTER_SUPPORTED:
+                    tar.extractall(members=members, path=extract_root, filter="data")
+                else:
+                    tar.extractall(members=members, path=extract_root)
+                logging.info(f"file extract to {extract_root}")
             return list(memdirs)[0]
         except Exception as e:
             logging.error(f"error occurred while extracting tar file")
