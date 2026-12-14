@@ -667,6 +667,11 @@ PIPELINE_ARGUMENTS = {
             "help": "Determines whether to split display-formula rows before recognition (PP-DocLayoutV4 only)",
         },
         {
+            "name": "--use_crop_margin",
+            "type": bool,
+            "help": "Trim blank margins from formula images before recognition (off for VL-1.8, on for earlier versions by default)",
+        },
+        {
             "name": "--use_queues",
             "type": bool,
             "help": "Determines whether to use queues",

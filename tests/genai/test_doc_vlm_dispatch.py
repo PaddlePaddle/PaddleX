@@ -226,6 +226,7 @@ def _run_queue_case(process, *, remote=True, single_page=None, use_queues=None):
         use_seal_recognition=False,
         use_ocr_for_image_block=False,
         merge_layout_blocks=False,
+        use_crop_margin=True,
         use_layout_deform=False,
     )
     pipeline = SimpleNamespace(
