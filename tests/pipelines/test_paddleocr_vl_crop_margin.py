@@ -1,0 +1,107 @@
+# Copyright (c) 2026 PaddlePaddle Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from paddlex.inference import load_pipeline_config
+from paddlex.inference.pipelines.paddleocr_vl.pipeline import _PaddleOCRVLPipeline
+
+
+@pytest.fixture
+def recognizer(monkeypatch):
+    model = Mock()
+    model.predict.return_value = [{"result": "x"}]
+    monkeypatch.setattr(_PaddleOCRVLPipeline, "create_model", Mock(return_value=model))
+    return model
+
+
+def _check_formula(pipeline, recognizer, expected, **kwargs):
+    image = np.full((32, 64, 3), 255, dtype=np.uint8)
+    image[7:22, 12:52] = 0
+    result = next(pipeline.predict(image, prompt_label="formula", **kwargs))
+    entry = recognizer.predict.call_args.args[0][0]
+    assert entry["query"] == "Formula Recognition:"
+    np.testing.assert_array_equal(
+        entry["image"], image[7:22, 12:52] if expected else image
+    )
+    assert result["model_settings"]["use_crop_margin"] is expected
+
+
+@pytest.mark.parametrize(
+    "name,default",
+    [
+        ("PaddleOCR-VL", True),
+        ("PaddleOCR-VL-1.5", True),
+        ("PaddleOCR-VL-1.6", True),
+        ("PaddleOCR-VL-1.8", False),
+    ],
+)
+@pytest.mark.parametrize("legacy_config", [False, True])
+def test_formula_crop_defaults_and_request_override(
+    recognizer, name, default, legacy_config
+):
+    config = load_pipeline_config(name)
+    config["use_layout_detection"] = False
+    if legacy_config:
+        config.pop("use_crop_margin", None)
+    pipeline = _PaddleOCRVLPipeline(config)
+    _check_formula(pipeline, recognizer, default)
+    _check_formula(pipeline, recognizer, not default, use_crop_margin=not default)
+    _check_formula(pipeline, recognizer, default, use_crop_margin=None)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_formula_crop_config_and_explicit_override(recognizer, enabled):
+    config = {
+        "pipeline_name": "PaddleOCR-VL-1.8" if enabled else "PaddleOCR-VL-1.6",
+        "use_layout_detection": False,
+        "use_doc_preprocessor": False,
+        "use_crop_margin": enabled,
+    }
+    pipeline = _PaddleOCRVLPipeline(config)
+    _check_formula(pipeline, recognizer, enabled)
+    _check_formula(pipeline, recognizer, not enabled, use_crop_margin=not enabled)
+
+    pipeline = _PaddleOCRVLPipeline(config, use_crop_margin=not enabled)
+    _check_formula(pipeline, recognizer, not enabled)
+    _check_formula(pipeline, recognizer, enabled, use_crop_margin=enabled)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_only_formula_images_are_trimmed_in_parallel_layout_prep(recognizer, enabled):
+    config = load_pipeline_config("PaddleOCR-VL-1.8")
+    config.update(
+        layout_prep_cpu_workers=2, use_queues=False, merge_layout_blocks=False
+    )
+    image = np.full((32, 64, 3), 255, dtype=np.uint8)
+    image[7:22, 12:52] = 0
+    box = {"cls_id": 0, "coordinate": [0, 0, 64, 32], "score": 1.0}
+    detector = Mock(
+        return_value=[
+            {"boxes": [dict(box, label=label)]}
+            for label in ("display_formula", "formula_number")
+        ]
+    )
+    recognizer.predict.return_value = [{"result": "x"}, {"result": "1"}]
+    pipeline = _PaddleOCRVLPipeline(config, layout_detector=detector)
+    results = list(pipeline.predict([image, image], use_crop_margin=enabled))
+    formula, number = recognizer.predict.call_args.args[0]
+    np.testing.assert_array_equal(
+        formula["image"], image[7:22, 12:52] if enabled else image
+    )
+    np.testing.assert_array_equal(number["image"], image)
+    assert results[0]["parsing_res_list"][0].bbox == [0, 0, 64, 32]

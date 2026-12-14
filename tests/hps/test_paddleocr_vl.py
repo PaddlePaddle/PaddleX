@@ -355,30 +355,14 @@ def test_bls_layout_visualization_matches_original(
     assert np.any(actual[:, 370:] != 255)
 
 
-@pytest.mark.parametrize(
-    "engine,remote_legacy_config,accepted",
-    [
-        (None, True, True),
-        ("genai_client", False, True),
-        (None, False, False),
-        ("paddle_dynamic", True, False),
-    ],
-)
-def test_split_layout_uses_the_resolved_vlm_engine(
-    monkeypatch, engine, remote_legacy_config, accepted
+def _load_layout_parser(
+    monkeypatch, resolve_child_engine=None, remote_legacy_config=False
 ):
     class BaseTritonPythonModel:
         @property
         def pipeline_creation_kwargs(self):
             return {}
 
-    vlm_config = {}
-    if remote_legacy_config:
-        vlm_config["genai_config"] = {
-            "backend": "sglang-server",
-            "server_url": "http://localhost:8080/v1",
-        }
-    resolve_child_engine = Mock(return_value=(engine, False))
     monkeypatch.setitem(
         sys.modules,
         "paddlex.inference.pipelines.base",
@@ -415,7 +399,49 @@ def test_split_layout_uses_the_resolved_vlm_engine(
         SimpleNamespace(TritonLayoutDetector=detector),
     )
     namespace = runpy.run_path(str(SERVER / "model_repo/layout-parsing/1/model.py"))
-    model = namespace["TritonPythonModel"]()
+    return namespace["TritonPythonModel"](), detector
+
+
+def test_layout_parser_groups_requests_by_crop_margin(monkeypatch):
+    class Request(SimpleNamespace):
+        def __getattr__(self, name):
+            return None
+
+    model, _ = _load_layout_parser(monkeypatch)
+    model._preprocess = lambda request, log_id: ([log_id], None, False)
+    model._postprocess = lambda images, info, visualize, preds, *args: preds[0]
+    model.pipeline = Mock(
+        side_effect=lambda images, use_crop_margin, **kwargs: [use_crop_margin]
+        * len(images)
+    )
+    options = [False, True, None, False]
+    requests = [Request(useCropMargin=value) for value in options]
+    assert model.run_batch(requests, list(range(len(requests))), "batch") == options
+    assert model.pipeline.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "engine,remote_legacy_config,accepted",
+    [
+        (None, True, True),
+        ("genai_client", False, True),
+        (None, False, False),
+        ("paddle_dynamic", True, False),
+    ],
+)
+def test_split_layout_uses_the_resolved_vlm_engine(
+    monkeypatch, engine, remote_legacy_config, accepted
+):
+    vlm_config = {}
+    if remote_legacy_config:
+        vlm_config["genai_config"] = {
+            "backend": "sglang-server",
+            "server_url": "http://localhost:8080/v1",
+        }
+    resolve_child_engine = Mock(return_value=(engine, False))
+    model, detector = _load_layout_parser(
+        monkeypatch, resolve_child_engine, remote_legacy_config
+    )
     model.pipeline_config = {
         "engine": "paddle_dynamic",
         "SubModules": {"VLRecognition": vlm_config},

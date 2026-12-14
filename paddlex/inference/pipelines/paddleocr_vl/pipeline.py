@@ -99,6 +99,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         initial_predictor: bool = True,
         layout_detector=None,
         max_num_pages_per_vlm_batch: int = MAX_NUM_PAGES_PER_VLM_BATCH,
+        use_crop_margin: Optional[bool] = None,
         **kwargs,
     ) -> None:
         """Initializes the PaddleOCR-VL pipeline.
@@ -117,6 +118,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 Defaults to `True`.
             layout_detector (optional): An existing layout predictor with its batch sampler.
             max_num_pages_per_vlm_batch (int, optional): Page limit for remote VLM batches.
+            use_crop_margin (Optional[bool]): Override the pipeline setting for trimming formula margins.
         """
         super().__init__(
             device=device,
@@ -193,6 +195,12 @@ class _PaddleOCRVLPipeline(BasePipeline):
 
             self.use_queues = config.get("use_queues", False)
             self.merge_layout_blocks = config.get("merge_layout_blocks", True)
+            if use_crop_margin is None:
+                use_crop_margin = config.get("use_crop_margin")
+            # Older exported configs lack this option.
+            if use_crop_margin is None:
+                use_crop_margin = config.get("pipeline_name") != "PaddleOCR-VL-1.8"
+            self.use_crop_margin = use_crop_margin
             # Off by default: it needs a layout model that predicts the page
             # deformation (`warp_params`), and on an undeformed page the
             # correction only costs a resampling step.
@@ -263,6 +271,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         merge_layout_blocks: Union[bool, None],
         use_layout_deform: Union[bool, None] = None,
         markdown_ignore_labels: Optional[List[str]] = None,
+        use_crop_margin: Optional[bool] = None,
     ) -> dict:
         """
         Get the model settings based on the provided parameters or default values.
@@ -304,6 +313,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
         if use_layout_deform is None:
             use_layout_deform = self.use_layout_deform
 
+        if use_crop_margin is None:
+            use_crop_margin = self.use_crop_margin
+
         if markdown_ignore_labels is None:
             markdown_ignore_labels = self.markdown_ignore_labels
 
@@ -315,6 +327,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             use_ocr_for_image_block=use_ocr_for_image_block,
             format_block_content=format_block_content,
             merge_layout_blocks=merge_layout_blocks,
+            use_crop_margin=use_crop_margin,
             use_layout_deform=use_layout_deform,
             markdown_ignore_labels=markdown_ignore_labels,
         )
@@ -440,10 +453,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     blk_max_pixels = layout_prep_cfg["chart_max_pixels"]
                 elif "formula" in block_label and block_label != "formula_number":
                     text_prompt = "Formula Recognition:"
-                    crop_img = crop_margin(block_img)
-                    w, h, _ = crop_img.shape
-                    if w > 2 and h > 2:
-                        block_img = crop_img
+                    if layout_prep_cfg["use_crop_margin"]:
+                        crop_img = crop_margin(block_img)
+                        if min(crop_img.shape[:2]) > 2:
+                            block_img = crop_img
                     blk_min_pixels = layout_prep_cfg["formula_min_pixels"]
                     blk_max_pixels = layout_prep_cfg["formula_max_pixels"]
                 elif block_label == "spotting":
@@ -805,7 +818,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
         layout_deform_min_roll=DEFAULT_MIN_ROLL,
         layout_deform_min_shear=DEFAULT_MIN_SHEAR,
         layout_deform_min_keystone=DEFAULT_MIN_KEYSTONE,
+        use_crop_margin=None,
     ):
+        if use_crop_margin is None:
+            use_crop_margin = self.use_crop_margin
         if vlm_kwargs is None:
             vlm_kwargs = {}
 
@@ -835,6 +851,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         layout_prep_cfg = {
             "layout_shape_mode": layout_shape_mode,
             "merge_layout_blocks": merge_layout_blocks,
+            "use_crop_margin": use_crop_margin,
             "use_layout_deform": use_layout_deform,
             "layout_deform_conf_thresh": layout_deform_conf_thresh,
             "layout_deform_min_roll": layout_deform_min_roll,
@@ -949,6 +966,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         markdown_ignore_labels: Optional[List[str]] = None,
         vlm_extra_args: Optional[dict] = None,
         layout_split_formula: Optional[bool] = None,
+        use_crop_margin: Optional[bool] = None,
         **kwargs,
     ) -> PaddleOCRVLResult:
         """
@@ -973,6 +991,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
             layout_split_formula (Optional[bool]): Split clearly separated display-formula rows before recognition.
                 Only takes effect when the layout model is PP-DocLayoutV4. Defaults to None,
                 which uses the pipeline/layout model config (False if unset).
+            use_crop_margin (Optional[bool]): Trim blank margins from formula images before recognition.
+                None uses the pipeline setting, off by default for VL-1.8 and on for earlier versions.
             layout_shape_mode (Optional[str], optional): The mode for layout shape. Defaults to "auto", [ "rect", "quad","poly", "auto"] are supported.
             use_layout_deform (Optional[bool]): Whether to rectify each crop handed
                 to the recognition model with the page deformation the layout
@@ -1019,6 +1039,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             use_ocr_for_image_block,
             format_block_content,
             merge_layout_blocks,
+            use_crop_margin=use_crop_margin,
             use_layout_deform=use_layout_deform,
             markdown_ignore_labels=markdown_ignore_labels,
         )
@@ -1185,6 +1206,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     **vlm_extra_args,
                 },
                 merge_layout_blocks=model_settings["merge_layout_blocks"],
+                use_crop_margin=model_settings["use_crop_margin"],
                 layout_shape_mode=layout_shape_mode,
                 use_layout_deform=model_settings["use_layout_deform"],
                 layout_deform_conf_thresh=(

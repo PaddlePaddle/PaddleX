@@ -145,6 +145,11 @@ The following table lists the PaddleOCR-VL series pipeline prediction parameters
 <td><code>bool</code></td>
 </tr>
 <tr>
+<td><code>use_crop_margin</code></td>
+<td>Trim blank margins from formula images before recognition. Off by default for VL-1.8 and on for earlier versions. Use <code>--use_crop_margin True</code> to enable trimming.</td>
+<td><code>bool</code></td>
+</tr>
+<tr>
 <td><code>layout_split_formula</code></td>
 <td>Use <code>--layout_split_formula True</code> to split multi-line formulas with clear gaps between rows before recognition. Requires PP-DocLayoutV4 as the layout model.</td>
 <td><code>bool</code></td>
@@ -396,6 +401,12 @@ In PaddleX, use `create_pipeline()` to create a PaddleOCR-VL series pipeline obj
 <tr>
 <td><code>use_layout_deform</code></td>
 <td>Rectify crops before recognition using the layout model's <code>warp_params</code>. <code>None</code> uses the pipeline YAML setting, which defaults to off. If the layout model does not return <code>warp_params</code>, the original crops are used.</td>
+<td><code>bool|None</code></td>
+<td><code>None</code></td>
+</tr>
+<tr>
+<td><code>use_crop_margin</code></td>
+<td>Trim blank margins from formula images before recognition while preserving the original layout boxes. <code>None</code> uses the pipeline setting. The argument to <code>create_pipeline</code> takes precedence over the pipeline YAML. Trimming defaults to off for VL-1.8 and on for earlier versions.</td>
 <td><code>bool|None</code></td>
 <td><code>None</code></td>
 </tr>
@@ -1190,6 +1201,12 @@ By default, there is no page limit. To set a page limit on the server, set <code
 <td><code>useLayoutDeform</code></td>
 <td><code>boolean</code>|<code>null</code></td>
 <td>Corresponds to <code>use_layout_deform</code> in <code>predict</code>. Omit the field or pass <code>null</code> to use the pipeline configuration.</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>useCropMargin</code></td>
+<td><code>boolean</code> | <code>null</code></td>
+<td>Corresponds to <code>use_crop_margin</code> in <code>predict</code>. Omit the field or pass <code>null</code> to use the pipeline setting.</td>
 <td>No</td>
 </tr>
 <tr>
