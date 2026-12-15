@@ -66,7 +66,7 @@ BASE_DEP_SPECS = {
     "pypdfium2": ">= 4",
     "pypinyin": "",
     "python-bidi": "",
-    "PyYAML": "== 6.0.2",
+    "PyYAML": ">= 6.0.2, < 7",
     "regex": "",
     "requests": "",
     "ruamel.yaml": "",
