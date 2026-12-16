@@ -39,6 +39,7 @@ def submit_page(endpoint, page, output_dir, timeout):
             "file": base64.b64encode(page.read_bytes()).decode("ascii"),
             "fileType": 1,
             "visualize": False,
+            "returnMarkdownImages": True,
         }
     ).encode("utf-8")
     req = urllib.request.Request(

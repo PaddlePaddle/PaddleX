@@ -56,6 +56,7 @@ class InferRequest(OutputFormatsMixin, ocr.BaseInferRequest):
     layoutMergeBboxesMode: Optional[Union[str, dict]] = None
     layoutShapeMode: Literal["rect", "quad", "poly", "auto"] = "auto"
     layoutSplitFormula: Optional[bool] = None
+    useCropMargin: Optional[bool] = None
     promptLabel: Optional[str] = None
     formatBlockContent: Optional[bool] = None
     repetitionPenalty: Optional[float] = None

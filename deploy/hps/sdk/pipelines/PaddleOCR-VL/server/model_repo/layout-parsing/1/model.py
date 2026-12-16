@@ -18,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from operator import itemgetter
 from typing import Any, Dict, Final, List, Tuple
 
+from paddlex.inference.models.common.genai import uses_server_backend
+from paddlex.inference.pipelines.base import BasePipeline
 from paddlex_hps_server import (
     BaseTritonPythonModel,
     app_common,
@@ -44,6 +46,30 @@ class _SequentialExecutor(object):
 
 
 class TritonPythonModel(BaseTritonPythonModel):
+    @property
+    def pipeline_creation_kwargs(self):
+        parameter = self.triton_model_config.get("parameters", {}).get(
+            "layout_detector_model"
+        )
+        if parameter is None:
+            return super().pipeline_creation_kwargs
+
+        vlm_config = self.pipeline_config["SubModules"]["VLRecognition"]
+        engine, _ = BasePipeline._resolve_child_engine(
+            vlm_config, self.pipeline_config.get("engine"), allow_genai=True
+        )
+        if engine != "genai_client" and not (
+            engine is None and uses_server_backend(vlm_config.get("genai_config"))
+        ):
+            raise ValueError("The split layout profile requires a remote VLM backend")
+
+        from paddleocr_vl_hps_layout import TritonLayoutDetector
+
+        return {
+            "layout_detector": TritonLayoutDetector(parameter["string_value"]),
+            "max_num_pages_per_vlm_batch": 1,
+        }
+
     def initialize(self, args):
         super().initialize(args)
         self.context = {}
@@ -160,6 +186,7 @@ class TritonPythonModel(BaseTritonPythonModel):
                             layout_merge_bboxes_mode=inputs_g[0].layoutMergeBboxesMode,
                             layout_shape_mode=inputs_g[0].layoutShapeMode,
                             layout_split_formula=inputs_g[0].layoutSplitFormula,
+                            use_crop_margin=inputs_g[0].useCropMargin,
                             prompt_label=inputs_g[0].promptLabel,
                             format_block_content=inputs_g[0].formatBlockContent,
                             repetition_penalty=inputs_g[0].repetitionPenalty,
@@ -238,6 +265,7 @@ class TritonPythonModel(BaseTritonPythonModel):
                     input.layoutMergeBboxesMode,
                     input.layoutShapeMode,
                     input.layoutSplitFormula,
+                    input.useCropMargin,
                     input.promptLabel,
                     input.formatBlockContent,
                     input.repetitionPenalty,

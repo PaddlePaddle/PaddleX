@@ -116,3 +116,18 @@ def test_batch_client_concurrency(monkeypatch, tmp_path, override, expected):
     )
     pool.assert_called_once_with(max_workers=expected)
     request.assert_called_once()
+
+
+def test_batch_client_returns_markdown_images(monkeypatch, tmp_path):
+    import io
+    import json
+
+    client = load("vl18_batch_client", SDK / "client/batch_client.py")
+    page = tmp_path / "page.png"
+    page.write_bytes(b"image")
+    response = {"errorCode": 0, "result": {"layoutParsingResults": []}}
+    open_request = Mock(return_value=io.StringIO(json.dumps(response)))
+    monkeypatch.setattr(client.urllib.request, "urlopen", open_request)
+    client.submit_page("http://localhost/layout-parsing", page, tmp_path, 10)
+    request = open_request.call_args.args[0]
+    assert json.loads(request.data)["returnMarkdownImages"] is True

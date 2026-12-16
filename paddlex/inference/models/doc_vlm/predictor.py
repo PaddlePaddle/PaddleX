@@ -480,16 +480,31 @@ class DocVLMGenAIClientPredictor(GenAIClientPredictor):
                             )
             elif isinstance(image, np.ndarray):
                 import cv2
-                from PIL import Image
 
-                image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                img = Image.fromarray(image)
-                with io.BytesIO() as buf:
-                    img.save(buf, format=image_format)
-                    image_url = (
-                        f"data:image/{image_format.lower()};base64,"
-                        + base64.b64encode(buf.getvalue()).decode("ascii")
+                if (
+                    image_format == "JPEG"
+                    and image.dtype == np.uint8
+                    and image.ndim == 3
+                    and image.shape[2] == 3
+                ):
+                    # Encode BGR directly with Pillow's default JPEG quality.
+                    ok, encoded = cv2.imencode(
+                        ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75]
                     )
+                    if not ok:
+                        raise ValueError("Failed to encode VLM crop as JPEG")
+                else:
+                    from PIL import Image
+
+                    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                    img = Image.fromarray(rgb)
+                    with io.BytesIO() as buf:
+                        img.save(buf, format=image_format)
+                        encoded = buf.getvalue()
+                image_url = (
+                    f"data:image/{image_format.lower()};base64,"
+                    + base64.b64encode(encoded).decode("ascii")
+                )
             else:
                 raise TypeError(f"Not supported image type: {type(image)}")
 

@@ -63,6 +63,20 @@ MAX_NUM_VLM_BATCHES_IN_FLIGHT = 16
 MAX_NUM_PAGES_PER_VLM_BATCH = 8
 
 
+def _layout_detection_options(config):
+    return {
+        key: config[key]
+        for key in (
+            "threshold",
+            "layout_nms",
+            "layout_unclip_ratio",
+            "layout_merge_bboxes_mode",
+            "layout_split_formula",
+        )
+        if config.get(key) is not None
+    }
+
+
 def _is_uniform_image(image):
     """Only discard truly uniform pages; preserve even one-level contrast."""
     return bool(image.size and np.all(image == image[0, 0]))
@@ -83,6 +97,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
         use_hpip: bool = False,
         hpi_config: Optional[Union[Dict[str, Any], HPIConfig]] = None,
         initial_predictor: bool = True,
+        layout_detector=None,
+        max_num_pages_per_vlm_batch: int = MAX_NUM_PAGES_PER_VLM_BATCH,
+        use_crop_margin: Optional[bool] = None,
         **kwargs,
     ) -> None:
         """Initializes the PaddleOCR-VL pipeline.
@@ -99,6 +116,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 HPIP configuration. Defaults to `None`.
             initial_predictor (bool, optional): Whether to initialize predictors.
                 Defaults to `True`.
+            layout_detector (optional): An existing layout predictor with its batch sampler.
+            max_num_pages_per_vlm_batch (int, optional): Page limit for remote VLM batches.
+            use_crop_margin (Optional[bool]): Override the pipeline setting for trimming formula margins.
         """
         super().__init__(
             device=device,
@@ -109,6 +129,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
             hpi_config=hpi_config,
             **kwargs,
         )
+
+        if max_num_pages_per_vlm_batch < 1:
+            raise ValueError("max_num_pages_per_vlm_batch must be positive")
+        self.max_num_pages_per_vlm_batch = max_num_pages_per_vlm_batch
 
         if initial_predictor:
             self.use_doc_preprocessor = config.get("use_doc_preprocessor", True)
@@ -138,34 +162,12 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 assert (
                     model_name is not None and model_name in supported_layout_models
                 ), f"model_name must be one of {supported_layout_models}"
-                layout_kwargs = {}
-                if (threshold := layout_det_config.get("threshold", None)) is not None:
-                    layout_kwargs["threshold"] = threshold
-                if (
-                    layout_nms := layout_det_config.get("layout_nms", None)
-                ) is not None:
-                    layout_kwargs["layout_nms"] = layout_nms
-                if (
-                    layout_unclip_ratio := layout_det_config.get(
-                        "layout_unclip_ratio", None
+                if layout_detector is None:
+                    layout_detector = self.create_model(
+                        layout_det_config,
+                        **_layout_detection_options(layout_det_config),
                     )
-                ) is not None:
-                    layout_kwargs["layout_unclip_ratio"] = layout_unclip_ratio
-                if (
-                    layout_merge_bboxes_mode := layout_det_config.get(
-                        "layout_merge_bboxes_mode", None
-                    )
-                ) is not None:
-                    layout_kwargs["layout_merge_bboxes_mode"] = layout_merge_bboxes_mode
-                if (
-                    layout_split_formula := layout_det_config.get(
-                        "layout_split_formula", None
-                    )
-                ) is not None:
-                    layout_kwargs["layout_split_formula"] = layout_split_formula
-                self.layout_det_model = self.create_model(
-                    layout_det_config, **layout_kwargs
-                )
+                self.layout_det_model = layout_detector
 
             self.use_chart_recognition = config.get("use_chart_recognition", False)
             self.use_seal_recognition = config.get("use_seal_recognition", False)
@@ -193,6 +195,12 @@ class _PaddleOCRVLPipeline(BasePipeline):
 
             self.use_queues = config.get("use_queues", False)
             self.merge_layout_blocks = config.get("merge_layout_blocks", True)
+            if use_crop_margin is None:
+                use_crop_margin = config.get("use_crop_margin")
+            # Older exported configs lack this option.
+            if use_crop_margin is None:
+                use_crop_margin = config.get("pipeline_name") != "PaddleOCR-VL-1.8"
+            self.use_crop_margin = use_crop_margin
             # Off by default: it needs a layout model that predicts the page
             # deformation (`warp_params`), and on an undeformed page the
             # correction only costs a resampling step.
@@ -263,6 +271,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         merge_layout_blocks: Union[bool, None],
         use_layout_deform: Union[bool, None] = None,
         markdown_ignore_labels: Optional[List[str]] = None,
+        use_crop_margin: Optional[bool] = None,
     ) -> dict:
         """
         Get the model settings based on the provided parameters or default values.
@@ -304,6 +313,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
         if use_layout_deform is None:
             use_layout_deform = self.use_layout_deform
 
+        if use_crop_margin is None:
+            use_crop_margin = self.use_crop_margin
+
         if markdown_ignore_labels is None:
             markdown_ignore_labels = self.markdown_ignore_labels
 
@@ -315,6 +327,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             use_ocr_for_image_block=use_ocr_for_image_block,
             format_block_content=format_block_content,
             merge_layout_blocks=merge_layout_blocks,
+            use_crop_margin=use_crop_margin,
             use_layout_deform=use_layout_deform,
             markdown_ignore_labels=markdown_ignore_labels,
         )
@@ -440,10 +453,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     blk_max_pixels = layout_prep_cfg["chart_max_pixels"]
                 elif "formula" in block_label and block_label != "formula_number":
                     text_prompt = "Formula Recognition:"
-                    crop_img = crop_margin(block_img)
-                    w, h, _ = crop_img.shape
-                    if w > 2 and h > 2:
-                        block_img = crop_img
+                    if layout_prep_cfg["use_crop_margin"]:
+                        crop_img = crop_margin(block_img)
+                        if min(crop_img.shape[:2]) > 2:
+                            block_img = crop_img
                     blk_min_pixels = layout_prep_cfg["formula_min_pixels"]
                     blk_max_pixels = layout_prep_cfg["formula_max_pixels"]
                 elif block_label == "spotting":
@@ -805,7 +818,10 @@ class _PaddleOCRVLPipeline(BasePipeline):
         layout_deform_min_roll=DEFAULT_MIN_ROLL,
         layout_deform_min_shear=DEFAULT_MIN_SHEAR,
         layout_deform_min_keystone=DEFAULT_MIN_KEYSTONE,
+        use_crop_margin=None,
     ):
+        if use_crop_margin is None:
+            use_crop_margin = self.use_crop_margin
         if vlm_kwargs is None:
             vlm_kwargs = {}
 
@@ -835,6 +851,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         layout_prep_cfg = {
             "layout_shape_mode": layout_shape_mode,
             "merge_layout_blocks": merge_layout_blocks,
+            "use_crop_margin": use_crop_margin,
             "use_layout_deform": use_layout_deform,
             "layout_deform_conf_thresh": layout_deform_conf_thresh,
             "layout_deform_min_roll": layout_deform_min_roll,
@@ -949,6 +966,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
         markdown_ignore_labels: Optional[List[str]] = None,
         vlm_extra_args: Optional[dict] = None,
         layout_split_formula: Optional[bool] = None,
+        use_crop_margin: Optional[bool] = None,
         **kwargs,
     ) -> PaddleOCRVLResult:
         """
@@ -973,6 +991,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
             layout_split_formula (Optional[bool]): Split clearly separated display-formula rows before recognition.
                 Only takes effect when the layout model is PP-DocLayoutV4. Defaults to None,
                 which uses the pipeline/layout model config (False if unset).
+            use_crop_margin (Optional[bool]): Trim blank margins from formula images before recognition.
+                None uses the pipeline setting, off by default for VL-1.8 and on for earlier versions.
             layout_shape_mode (Optional[str], optional): The mode for layout shape. Defaults to "auto", [ "rect", "quad","poly", "auto"] are supported.
             use_layout_deform (Optional[bool]): Whether to rectify each crop handed
                 to the recognition model with the page deformation the layout
@@ -1019,6 +1039,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             use_ocr_for_image_block,
             format_block_content,
             merge_layout_blocks,
+            use_crop_margin=use_crop_margin,
             use_layout_deform=use_layout_deform,
             markdown_ignore_labels=markdown_ignore_labels,
         )
@@ -1031,7 +1052,15 @@ class _PaddleOCRVLPipeline(BasePipeline):
             yield {"error": "the input params for model settings are invalid!"}
 
         if use_queues is None:
-            use_queues = self.use_queues
+            # A single decoded page has no other pages to overlap with.
+            use_queues = self.use_queues and not (
+                isinstance(input, np.ndarray)
+                or (
+                    isinstance(input, list)
+                    and len(input) == 1
+                    and isinstance(input[0], np.ndarray)
+                )
+            )
 
         if vlm_extra_args is None:
             vlm_extra_args = {}
@@ -1177,6 +1206,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     **vlm_extra_args,
                 },
                 merge_layout_blocks=model_settings["merge_layout_blocks"],
+                use_crop_margin=model_settings["use_crop_margin"],
                 layout_shape_mode=layout_shape_mode,
                 use_layout_deform=model_settings["use_layout_deform"],
                 layout_deform_conf_thresh=(
@@ -1248,7 +1278,6 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 maxsize=self.batch_sampler.batch_size * max_num_batches_in_process
             )
             event_shutdown = threading.Event()
-            event_data_loading_done = threading.Event()
             event_cv_processing_done = threading.Event()
             event_vlm_processing_done = threading.Event()
 
@@ -1274,20 +1303,18 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     else:
                         _put_until_shutdown(queue_input, (True, batch_data))
                         del batch_data
-                event_data_loading_done.set()
+                _put_until_shutdown(queue_input, None)
 
             def _worker_cv():
                 while not event_shutdown.is_set():
                     try:
                         item = queue_input.get(timeout=0.5)
                     except queue.Empty:
-                        if event_data_loading_done.is_set():
-                            event_cv_processing_done.set()
-                            _put_until_shutdown(
-                                queue_cv, None
-                            )  # Sentinel to wake VLM worker
-                            break
                         continue
+                    if item is None:
+                        event_cv_processing_done.set()
+                        _put_until_shutdown(queue_cv, None)
+                        break
                     if not item[0]:
                         _put_until_shutdown(queue_cv, item)
                         break
@@ -1323,7 +1350,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
             # A batch keeps its slot until its slowest block is done, so with
             # several batches in flight they are kept small as well.
             max_num_vlm_batch_pages = (
-                MAX_NUM_PAGES_PER_VLM_BATCH if vlm_pool is not None else None
+                self.max_num_pages_per_vlm_batch if vlm_pool is not None else None
             )
 
             def _put_vlm_results(merged_results_cv):

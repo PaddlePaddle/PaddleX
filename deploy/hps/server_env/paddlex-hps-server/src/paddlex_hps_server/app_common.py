@@ -61,12 +61,12 @@ def postprocess_image(
     ext = os.path.splitext(filename)[1]
     h, w = image.shape[0:2]
     if max_img_size is not None:
-        if w > max_img_size[1] or h > max_img_size[0]:
-            if w / h > max_img_size[0] / max_img_size[1]:
-                factor = max_img_size[0] / w
-            else:
-                factor = max_img_size[1] / h
-            image = cv2.resize(image, (int(factor * w), int(factor * h)))
+        max_h, max_w = max_img_size
+        if w > max_w or h > max_h:
+            factor = min(max_w / w, max_h / h)
+            image = cv2.resize(
+                image, (max(1, int(factor * w)), max(1, int(factor * h)))
+            )
     img_bytes = utils.image_array_to_bytes(image, ext=ext)
     if file_storage is not None:
         file_storage.set(key, img_bytes)

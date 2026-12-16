@@ -7,6 +7,7 @@ use_queues: True
 
 use_doc_preprocessor: False
 use_layout_detection: True
+use_crop_margin: False
 # Requires PP-DocLayoutV4 weights with the page deformation head.
 use_layout_deform: False
 layout_deform_conf_thresh: 0.9
