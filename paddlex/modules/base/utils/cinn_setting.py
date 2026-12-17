@@ -17,6 +17,7 @@ import os
 from ....utils import logging
 
 CINN_WHITELIST = [
+    "MetaCLIP_B_16",
     "CLIP_vit_base_patch16_224",
     "MobileNetV2_x1_0",
     "PP-HGNet_small",
