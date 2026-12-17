@@ -19,7 +19,7 @@ env:
   PY_VERSION: "3.10"
   CUDAID2: "0,1"
   # Keep the version used by PaddleTest explicit; ci_run.sh installs it once.
-  PADDLE_INSTALL_VERSION: "paddlepaddle-gpu==3.2.2"
+  PADDLE_INSTALL_VERSION: "paddlepaddle-gpu==3.3.1"
   # Functional tests do not need to flush the host's filesystem caches.
   CI_CLEAR_HOST_CACHE: "0"
 
