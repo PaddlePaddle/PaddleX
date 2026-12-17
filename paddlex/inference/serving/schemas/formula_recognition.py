@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from ..infra.models import DataInfo, PrimaryOperations
 from .shared import ocr
+from .shared.layout import LayoutThreshold
 
 __all__ = [
     "INFER_ENDPOINT",
@@ -34,7 +35,7 @@ class InferRequest(ocr.BaseInferRequest):
     useLayoutDetection: Optional[bool] = None
     useDocOrientationClassify: Optional[bool] = None
     useDocUnwarping: Optional[bool] = None
-    layoutThreshold: Optional[Union[float, dict]] = None
+    layoutThreshold: Optional[LayoutThreshold] = None
     layoutNms: Optional[bool] = None
     layoutUnclipRatio: Optional[Union[float, Tuple[float, float]]] = None
     layoutMergeBboxesMode: Optional[str] = None

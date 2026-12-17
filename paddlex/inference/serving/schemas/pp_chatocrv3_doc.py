@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict, Final, List, Optional, Tuple, Union
+from typing import Dict, Final, List, Optional
 
 from pydantic import BaseModel
 
 from ..infra.models import DataInfo, PrimaryOperations
 from .shared import ocr
+from .shared.layout import LayoutMergeBboxesMode, LayoutThreshold, LayoutUnclipRatio
 
 __all__ = [
     "ANALYZE_IMAGES_ENDPOINT",
@@ -41,10 +42,10 @@ class AnalyzeImagesRequest(ocr.BaseInferRequest):
     useDocUnwarping: Optional[bool] = None
     useSealRecognition: Optional[bool] = None
     useTableRecognition: Optional[bool] = None
-    layoutThreshold: Optional[Union[float, dict]] = None
+    layoutThreshold: Optional[LayoutThreshold] = None
     layoutNms: Optional[bool] = None
-    layoutUnclipRatio: Optional[Union[float, Tuple[float, float], dict]] = None
-    layoutMergeBboxesMode: Optional[Union[str, dict]] = None
+    layoutUnclipRatio: Optional[LayoutUnclipRatio] = None
+    layoutMergeBboxesMode: Optional[LayoutMergeBboxesMode] = None
     textDetLimitSideLen: Optional[int] = None
     textDetLimitType: Optional[str] = None
     textDetThresh: Optional[float] = None
