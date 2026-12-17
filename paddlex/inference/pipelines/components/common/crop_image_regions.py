@@ -279,6 +279,11 @@ class CropByPolys(BaseOperator):
             NotImplementedError: If det_box_type is not 'quad' or 'poly'.
         """
 
+        # A non-contiguous page (e.g. a BGR/RGB view ``img[:, :, ::-1]`` from UVDoc,
+        # table rotation or the caller) makes every per-region cv2 call copy the
+        # whole page first. Copy it once here instead; the pixels are unchanged.
+        img = np.ascontiguousarray(img)
+
         if self.det_box_type == "quad":
             dt_boxes = np.array(dt_polys)
             output_list = []
