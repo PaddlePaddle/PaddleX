@@ -15,6 +15,7 @@
 
 import asyncio
 import gc
+import threading
 import time
 import weakref
 from typing import Dict
@@ -47,6 +48,11 @@ class _Pipeline:
         self._mode = mode
 
     def predict(self, payload):
+        if self._mode == "partial_raise":
+            page = _Tag()
+            self.partial_ref = weakref.ref(page)
+            yield {"page": page}
+            raise _Boom("boom")
         if self._mode == "raise":
             raise _Boom("boom")
             yield  # pragma: no cover
@@ -66,7 +72,9 @@ async def _send(wrapper, mode):
         assert len(output) == 1
         del output
     else:
-        expected = _Boom if mode == "raise" else app.fastapi.HTTPException
+        expected = (
+            _Boom if mode in ("raise", "partial_raise") else app.fastapi.HTTPException
+        )
         try:
             await wrapper.infer(payload)
         except expected as exc:
@@ -109,3 +117,147 @@ def test_worker_releases_finished_request(monkeypatch, mode, serialize):
 
     still_alive = asyncio.run(main())
     assert still_alive == {name: False for name in still_alive}
+
+
+@pytest.mark.parametrize("mode", ["raise", "error_item", "partial_raise"])
+@pytest.mark.parametrize("serialize", [True, False])
+def test_failure_releases_request_without_cyclic_gc(monkeypatch, mode, serialize):
+    monkeypatch.setattr(app, "SERVING_SERIAL_PIPELINE_CALLS", serialize)
+    print(f"production module: {app.__file__}")
+
+    async def main():
+        wrapper = app.PipelineWrapper(_Pipeline(mode))
+        try:
+            refs = await _send(wrapper, mode)
+            if mode == "partial_raise":
+                refs["partial_output"] = wrapper.pipeline.partial_ref
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if not _names_alive(refs):
+                    break
+            return _names_alive(refs)
+        finally:
+            await wrapper.close()
+
+    was_enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        alive = asyncio.run(main())
+        assert not alive, f"retained before cyclic GC: {alive}"
+    finally:
+        if was_enabled:
+            gc.enable()
+        gc.collect()
+
+
+@pytest.mark.parametrize("serialize", [True, False])
+def test_direct_call_releases_failure_without_cyclic_gc(monkeypatch, serialize):
+    monkeypatch.setattr(app, "SERVING_SERIAL_PIPELINE_CALLS", serialize)
+
+    def fail(payload):
+        raise _Boom("direct failure")
+
+    async def send(wrapper):
+        payload = _Payload()
+        ref = weakref.ref(payload.marker)
+        try:
+            await wrapper.call(fail, payload)
+        except _Boom:
+            pass
+        else:
+            pytest.fail("direct call did not fail")
+        return ref
+
+    async def main():
+        wrapper = app.PipelineWrapper(_Pipeline("success"))
+        try:
+            ref = await send(wrapper)
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if ref() is None:
+                    break
+            return ref() is not None
+        finally:
+            await wrapper.close()
+
+    was_enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        assert not asyncio.run(main())
+    finally:
+        if was_enabled:
+            gc.enable()
+        gc.collect()
+
+
+@pytest.mark.parametrize("serialize", [True, False])
+def test_call_result_and_exception_traceback(monkeypatch, serialize):
+    monkeypatch.setattr(app, "SERVING_SERIAL_PIPELINE_CALLS", serialize)
+
+    def fail():
+        raise _Boom("direct call")
+
+    async def main():
+        wrapper = app.PipelineWrapper(_Pipeline("success"))
+        try:
+            assert await wrapper.call(lambda x, *, y: x + y, 2, y=3) == 5
+            try:
+                await wrapper.call(fail)
+            except _Boom as exc:
+                assert str(exc) == "direct call"
+                frames = []
+                tb = exc.__traceback__
+                while tb:
+                    frames.append(tb.tb_frame.f_code.co_name)
+                    tb = tb.tb_next
+                assert "call" in frames
+                assert "fail" in frames
+            else:
+                pytest.fail("direct call did not propagate the exception")
+        finally:
+            await wrapper.close()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("serialize", [True, False])
+def test_cancelled_call_does_not_stop_following_call(monkeypatch, serialize):
+    monkeypatch.setattr(app, "SERVING_SERIAL_PIPELINE_CALLS", serialize)
+    started = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+
+    def blocking():
+        started.set()
+        try:
+            assert release.wait(5)
+            return 1
+        finally:
+            completed.set()
+
+    async def main():
+        wrapper = app.PipelineWrapper(_Pipeline("success"))
+        task = asyncio.create_task(wrapper.call(blocking))
+        try:
+            for _ in range(500):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert started.is_set(), "worker never started"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            release.set()
+            for _ in range(500):
+                if completed.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert completed.is_set(), "worker never completed"
+            assert await wrapper.call(lambda: 2) == 2
+        finally:
+            release.set()
+            await wrapper.close()
+
+    asyncio.run(main())

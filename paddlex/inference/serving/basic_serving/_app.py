@@ -118,7 +118,12 @@ class PipelineWrapper(Generic[PipelineT]):
         fut = self._loop.create_future()
         assert self._queue is not None
         self._queue.put((func, args, kwargs, fut))
-        return await fut
+        try:
+            return await fut
+        finally:
+            # An exception's traceback retains this frame. Dropping the future
+            # breaks the future -> exception -> frame reference cycle.
+            del fut
 
     async def close(self):
         if not self._closed:
