@@ -190,9 +190,10 @@ def check_dict_keys(to_checked_dict, standard_dict, escape_list=None):
             and isinstance(to_checked_dict[key], dict)
             and key not in escape_list
         ):
-            return check_dict_keys(
+            if not check_dict_keys(
                 to_checked_dict[key], standard_dict[key], escape_list
-            )
+            ):
+                return False
     if len(to_checked_dict.keys()) != len(standard_dict.keys()):
         logging.error(f"yaml file has extra keys")
         return False
