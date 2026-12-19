@@ -94,14 +94,16 @@ def persist(cond=None):
         # we ensure this by restricting types of arguments.
         m = hashlib.md5()
         m.update(_to_bytes(osp.realpath(inspect.getsourcefile(func))))
-        m.update(_to_bytes(func.__name__))
+        m.update(_to_bytes(getattr(func, "__qualname__", func.__name__)))
         for k, v in bnd_args.arguments.items():
-            if not isinstance(v, SUPPORTED_ARG_TYPES):
+            if not isinstance(v, SUPPORTED_ARG_TYPES) or isinstance(v, bool):
                 raise TypeError(
                     f"{repr(k)}: {v}, {type(v)} is unhashable or not a supported type."
                 )
             m.update(_to_bytes(k))
-            m.update(_to_bytes(v))
+            m.update(_to_bytes(type(v).__name__))
+            m.update(_to_bytes(repr(v)))
+            m.update(b"\x00")
         hash_ = m.hexdigest()
         return hash_
 
