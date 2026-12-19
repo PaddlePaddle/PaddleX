@@ -64,7 +64,14 @@ def create_attr_dict(yaml_config):
 def parse_config(cfg_file):
     """Load a config file into AttrDict"""
     with custom_open(cfg_file, "r") as fopen:
-        yaml_config = AttrDict(yaml.load(fopen, Loader=yaml.SafeLoader))
+        loaded = yaml.load(fopen, Loader=yaml.SafeLoader)
+    if loaded is None:
+        loaded = {}
+    if not isinstance(loaded, dict):
+        raise ValueError(
+            "Config file {} should contain a mapping at the top level, "
+            "got {}".format(cfg_file, type(loaded).__name__))
+    yaml_config = AttrDict(loaded)
     create_attr_dict(yaml_config)
     return yaml_config
 
@@ -112,16 +119,18 @@ def override(dl, ks, v):
         """convert str type value
         to None type if it is "None",
         to bool type if it means True or False,
-        to int type if it can be eval().
+        to a literal value if it can be parsed as one.
         """
-        if s in ("None"):
+        from ast import literal_eval
+
+        if s == "None":
             return None
         elif s in ("TRUE", "True", "true", "T", "t"):
             return True
         elif s in ("FALSE", "False", "false", "F", "f"):
             return False
         try:
-            return eval(v)
+            return literal_eval(s)
         except Exception:
             return s
 
@@ -129,8 +138,11 @@ def override(dl, ks, v):
     assert len(ks) > 0, "length of keys should larger than 0"
     if isinstance(dl, list):
         k = parse_str(ks[0])
+        assert isinstance(k, int) and not isinstance(k, bool), \
+            "index({}) should be an integer".format(ks[0])
         if len(ks) == 1:
-            assert k < len(dl), "index({}) out of range({})".format(k, dl)
+            assert -len(dl) <= k < len(dl), \
+                "index({}) out of range({})".format(k, dl)
             dl[k] = parse_str(v)
         else:
             override(dl[k], ks[1:], v)
@@ -167,9 +179,7 @@ def override_config(config, options=None):
                 "option({}) should contain a ="
                 "to distinguish between key and value".format(opt)
             )
-            pair = opt.split("=")
-            assert len(pair) == 2, "there can be only a = in the option"
-            key, value = pair
+            key, value = opt.split("=", 1)
             keys = key.split(".")
             override(config, keys, value)
     return config
