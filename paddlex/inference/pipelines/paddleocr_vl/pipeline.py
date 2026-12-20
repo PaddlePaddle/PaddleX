@@ -49,6 +49,7 @@ from .utils import (
     convert_otsl_to_html,
     crop_margin,
     filter_overlap_boxes,
+    format_math_delimiters,
     merge_blocks,
     post_process_for_spotting,
     pre_process_for_spotting,
@@ -732,21 +733,7 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     result_str = truncate_repetitive_content(
                         result_str, min_count=min_count
                     )
-                    if ("\\(" in result_str and "\\)" in result_str) or (
-                        "\\[" in result_str and "\\]" in result_str
-                    ):
-                        result_str = result_str.replace("$", "")
-
-                        result_str = (
-                            result_str.replace("\\(", " $ ")
-                            .replace("\\)", " $")
-                            .replace("\\[\\[", "\\[")
-                            .replace("\\]\\]", "\\]")
-                            .replace("\\[", " $$ ")
-                            .replace("\\]", " $$ ")
-                        )
-                        if block_label == "formula_number":
-                            result_str = result_str.replace("$", "")
+                    result_str = format_math_delimiters(result_str, block_label)
                     if block_label == "table":
                         html_str = convert_otsl_to_html(result_str)
                         if html_str != "":
