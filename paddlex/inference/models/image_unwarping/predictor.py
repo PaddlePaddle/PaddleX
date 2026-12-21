@@ -19,72 +19,33 @@ from PIL import Image
 
 from ...common.batch_sampler import ImageBatchSampler
 from ...common.reader import ReadImage
-from ..common import Normalize, ToBatch, ToCHWImage
 from ..predictors import RunnerPredictor, TransformersPredictor
-from .processors import DocTrPostProcess
+from .processors import GridPostProcess, GridPreprocess
 from .result import DocTrResult
 
 WARP_TRANSFORMERS_MODELS = ["UVDoc"]
 
 
 class WarpRunnerPredictor(RunnerPredictor):
-    """WarpRunnerPredictor that inherits from RunnerPredictor."""
+    """Predict UVDoc grids in batches and remap each page at its original size."""
 
-    def __init__(self, *args: List, **kwargs: Dict) -> None:
-        """Initializes WarpPredictor.
-
-        Args:
-            *args: Arbitrary positional arguments passed to the superclass.
-            **kwargs: Arbitrary keyword arguments passed to the superclass.
-        """
+    def __init__(self, *args, stripe_height=64, **kwargs):
         super().__init__(*args, **kwargs)
-        self.preprocessors, self.postprocessors = self._build()
+        self.read_op = ReadImage(format="BGR")
+        self.preprocess = GridPreprocess()
+        self.postprocess = GridPostProcess(stripe_height)
 
     def _build_batch_sampler(self) -> ImageBatchSampler:
-        """Builds and returns an ImageBatchSampler instance.
-
-        Returns:
-            ImageBatchSampler: An instance of ImageBatchSampler.
-        """
         return ImageBatchSampler()
 
     def _get_result_class(self) -> type:
-        """Returns the warpping result, DocTrResult.
-
-        Returns:
-            type: The DocTrResult.
-        """
         return DocTrResult
 
-    def _build(self) -> Tuple:
-        """Build the preprocessors and postprocessors based on the configuration.
-
-        Returns:
-            tuple: A tuple containing the preprocessors and postprocessors.
-        """
-        preprocessors = {"Read": ReadImage(format="BGR")}
-        preprocessors["Normalize"] = Normalize(mean=0.0, std=1.0, scale=1.0 / 255)
-        preprocessors["ToCHW"] = ToCHWImage()
-        preprocessors["ToBatch"] = ToBatch()
-        postprocessors = {"DocTrPostProcess": DocTrPostProcess()}
-        return preprocessors, postprocessors
-
     def process(self, batch_data: List[Union[str, np.ndarray]]) -> Dict[str, Any]:
-        """
-        Process a batch of data through the preprocessing, inference, and postprocessing.
-
-        Args:
-            batch_data (List[Union[str, np.ndarray], ...]): A batch of input data (e.g., image file paths).
-
-        Returns:
-            dict: A dictionary containing the input path, raw image, class IDs, scores, and label names for every instance of the batch. Keys include 'input_path', 'input_img', 'class_ids', 'scores', and 'label_names'.
-        """
-        batch_raw_imgs = self.preprocessors["Read"](imgs=batch_data.instances)
-        batch_imgs = self.preprocessors["Normalize"](imgs=batch_raw_imgs)
-        batch_imgs = self.preprocessors["ToCHW"](imgs=batch_imgs)
-        x = self.preprocessors["ToBatch"](imgs=batch_imgs)
-        batch_preds = self.runner(x=x)
-        batch_warp_preds = self.postprocessors["DocTrPostProcess"](batch_preds)
+        batch_raw_imgs = self.read_op(imgs=batch_data.instances)
+        x = self.preprocess(batch_raw_imgs)
+        batch_preds = self.runner(x=[x])
+        batch_warp_preds = self.postprocess(batch_raw_imgs, batch_preds)
 
         return {
             "input_path": batch_data.input_paths,

@@ -16,7 +16,6 @@ from typing import Any, List
 
 import paddle
 import paddle.nn as nn
-import paddle.nn.functional as F
 
 from ...common.transformers.activations import ACT2FN
 from ...common.transformers.transformers import (
@@ -289,35 +288,15 @@ class UVDocNet(BatchNormHFStateDictMixin, PretrainedModel):
         super().__init__(config)
         self.backbone = UVDocBackbone(config.backbone_config)
         self.head = UVDocHead(config)
-        self.upsample_size = config.upsample_size
-        self.upsample_mode = config.upsample_mode
 
     def forward(self, x: Any) -> List:
         x = paddle.to_tensor(x[0])
-
-        image = x
-        h_ori, w_ori = x.shape[2:]
-        x = F.interpolate(
-            x,
-            size=self.upsample_size,
-            mode=self.upsample_mode,
-            align_corners=True,
-        )
 
         feature_maps = self.backbone(x)
         fused = paddle.concat(feature_maps, axis=1)
         out = self.head(fused)
 
-        bm_up = F.interpolate(
-            out,
-            size=(h_ori, w_ori),
-            mode=self.upsample_mode,
-            align_corners=True,
-        )
-        bm = bm_up.transpose([0, 2, 3, 1])
-        result = F.grid_sample(image, bm, align_corners=True)
-
-        return [result.cpu().numpy()]
+        return [out.cpu().numpy()]
 
     def _get_forward_key_rules(self):
         default_rules = super()._get_forward_key_rules()
