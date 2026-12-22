@@ -462,8 +462,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
                 elif block_label == "spotting":
                     text_prompt = "Spotting:"
                     page_has_spotting = True
-                    blk_min_pixels = 112896
-                    blk_max_pixels = 1605632
+                    blk_min_pixels = layout_prep_cfg["spotting_min_pixels"]
+                    blk_max_pixels = layout_prep_cfg["spotting_max_pixels"]
                     block_img = pre_process_for_spotting(block_img)
                 elif block_label == "seal" and layout_prep_cfg["use_seal_recognition"]:
                     text_prompt = "Seal Recognition:"
@@ -825,10 +825,19 @@ class _PaddleOCRVLPipeline(BasePipeline):
         if vlm_kwargs is None:
             vlm_kwargs = {}
 
-        min_pixels = vlm_kwargs.pop("min_pixels", None)
-        default_min_pixels = min_pixels if min_pixels is not None else 112896
-        max_pixels = vlm_kwargs.pop("max_pixels", None)
-        default_max_pixels = max_pixels if max_pixels is not None else 1003520
+        # Only local models and vLLM accept per-request pixel limits. Keep
+        # explicit limits so other backends can warn about unsupported options.
+        use_pixel_defaults = (
+            not self._vl_rec_uses_server
+            or self.vl_rec_model.genai_client.backend == "vllm-server"
+        )
+        default_min_pixels = vlm_kwargs.pop("min_pixels", None)
+        default_max_pixels = vlm_kwargs.pop("max_pixels", None)
+        if use_pixel_defaults:
+            if default_min_pixels is None:
+                default_min_pixels = 112896
+            if default_max_pixels is None:
+                default_max_pixels = 1003520
 
         vis_image_labels = IMAGE_LABELS + ["seal"]
         image_labels = [] if use_ocr_for_image_block else IMAGE_LABELS.copy()
@@ -860,6 +869,8 @@ class _PaddleOCRVLPipeline(BasePipeline):
             "image_labels": image_labels,
             "use_chart_recognition": use_chart_recognition,
             "use_seal_recognition": use_seal_recognition,
+            "spotting_min_pixels": 112896 if use_pixel_defaults else None,
+            "spotting_max_pixels": 1605632 if use_pixel_defaults else None,
             "ocr_min_pixels": ocr_min_pixels,
             "ocr_max_pixels": ocr_max_pixels,
             "table_min_pixels": table_min_pixels,
