@@ -114,20 +114,22 @@ jobs:
           else:
               selected, reason = "pipeline", "pipeline code, pipeline tests or documentation"
 
-          # Only waive GPU coverage when the corresponding CPU suite is available.
+          # HPS also exercises inference code. Keep all CPU tests for every GPU scope.
           suite, gpu = "all", True
-          code = {p for p in paths if classify(p) != "docs"}
+          # _app.py includes more than PipelineWrapper. Only opt out for a paired
+          # change to its regression test. Missing, deleted or moved tests fall back.
+          wrapper = "paddlex/inference/serving/basic_serving/_app.py"
           wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
-          wrapper_paths = {"paddlex/inference/serving/basic_serving/_app.py", wrapper_test}
-          if selected and not code:
+          changes = {p for p in paths if not p.endswith(".md") and p != "mkdocs.yml"}
+          if selected and counts["docs"] == len(paths):
               suite, gpu, reason = "docs", False, "documentation only"
           elif (
-              selected and code <= wrapper_paths and Path(wrapper_test).is_file()
-              and not any(p.endswith(".py") and classify(p) == "docs" for p in paths)
+              selected and wrapper_test in changes and changes <= {wrapper, wrapper_test}
+              and Path(wrapper_test).is_file()
           ):
-              suite, gpu, reason = "serving", False, "wrapper with CPU regression tests"
-          elif selected:
-              suite = "inference"
+              suite, gpu, reason = "serving", False, "wrapper regression tests changed"
+          elif selected and wrapper in changes:
+              reason = "serving change outside the paired wrapper test scope"
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"TEST_RANGE={selected}", file=output)
@@ -195,20 +197,16 @@ jobs:
           python-version: "3.11"
       - name: Install test dependencies and run pytest
         run: |
-          python -m pip install pytest PyYAML Markdown beautifulsoup4
           case "$SUITE" in
             docs)
+              python -m pip install pytest Markdown beautifulsoup4
               paths=(tests/test_docs_github_links.py) ;;
             serving)
-              python -m pip install '.[serving]'
-              paths=(tests/inference/serving/test_app_pipeline_wrapper.py) ;;
-            inference|all)
-              python -m pip install '.[ocr,serving]' lightgbm
-              paths=(tests)
-              if [[ "$SUITE" == inference ]]; then
-                # Discover new and nested inference tests as well as existing groups.
-                paths+=(--ignore=tests/hps)
-              fi ;;
+              python -m pip install pytest '.[serving]'
+              paths=(tests/inference/serving) ;;
+            all)
+              python -m pip install pytest Markdown beautifulsoup4 '.[ocr,serving]' lightgbm
+              paths=(tests) ;;
             *) exit 1 ;;
           esac
           python -m pip check

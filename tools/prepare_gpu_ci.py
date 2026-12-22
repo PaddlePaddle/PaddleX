@@ -34,7 +34,10 @@ def prepare_driver(script):
             'pre-commit run --show-diff-on-failure --from-ref "$CI_BASE_SHA" --to-ref HEAD',
         }:
             line = line.replace(command, 'echo "pre-commit already ran on CPU"')
-        elif command.startswith(("pip install pre-commit", "pre-commit ")):
+        elif re.match(
+            r"^(?:python[\d.]*\s+-m\s+)?(?:pip[\d.]*\s+install\s+)?pre-commit\b",
+            command,
+        ):
             raise ValueError(f"Unrecognized PaddleTest pre-commit command: {command}")
         lines.append(line)
     return "".join(lines)

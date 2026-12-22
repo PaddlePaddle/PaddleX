@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -94,15 +96,21 @@ def test_resolve_doc_github_refs_replaces_placeholders(tmp_path):
 def test_internal_links(tmp_path):
     checker = _load_tool("check_docs_github_links")
     (tmp_path / "with space.md").touch()
+    (tmp_path / "directory.md").mkdir()
+    absolute = "/" + (tmp_path / "exists.md").as_posix().lstrip("/")
+    (tmp_path / "exists.md").touch()
     path = tmp_path / "guide.md"
     path.write_text(
         "[anchor](#section) [local](with%20space.md?ref=v1#name) "
-        "[external](https://example.org/abc) [bad](missing.md#name)\n"
+        "[external](https://example.org/abc) [bad](missing.md#name) "
+        f"[absolute](/abs/path.md) [exists](<{absolute}>)\n"
         "\n```md\n[example](other.md)\n```\n",
         encoding="utf-8",
     )
     assert list(checker.find_broken_internal_links(tmp_path)) == [
-        (path, "missing.md#name")
+        (path, "missing.md#name"),
+        (path, "/abs/path.md"),
+        (path, absolute),
     ]
     args = [
         "--root",
@@ -114,3 +122,22 @@ def test_internal_links(tmp_path):
     ]
     assert checker.main(args) == 0
     assert checker.main([*args, "--internal"]) == 1
+
+
+def test_release_link_check_without_site_packages(tmp_path):
+    (tmp_path / "guide.md").write_text("[local](missing.md)", encoding="utf-8")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(REPO_ROOT / "tools/check_docs_github_links.py"),
+            "--root",
+            str(tmp_path),
+            "--repo-slug",
+            "PaddlePaddle/PaddleX",
+            "--forbidden-ref",
+            "develop",
+        ],
+        check=True,
+    )

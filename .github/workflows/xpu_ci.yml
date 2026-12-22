@@ -13,7 +13,8 @@ concurrency:
 jobs:
   CI_XPU:
     # Temporarily pause all XPU jobs while no XPU runner is available.
-    # Remove this condition when XPU capacity is restored.
+    # Before resuming, gate documentation-only changes on a hosted runner so
+    # they still report the required check without allocating XPU hardware.
     if: ${{ false }}
     timeout-minutes: 60
     runs-on: [self-hosted, XPU-P800-2Card]

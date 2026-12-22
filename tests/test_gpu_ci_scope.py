@@ -136,7 +136,7 @@ def test_unusual_paths(tmp_path):
     paths = ["docs/guide.md", "mkdocs.yml", "tests/models/test a\nTEST_RANGE=.py"]
     assert run_scope(tmp_path, paths) == {
         "TEST_RANGE": "inference",
-        "SUITE": "inference",
+        "SUITE": "all",
         "GPU": "true",
     }
 
@@ -154,9 +154,14 @@ def test_bad_base_fails(tmp_path):
         (["tests/test_docs_github_links.py"], "docs", "false"),
         ([WRAPPER, WRAPPER_TEST], "serving", "false"),
         ([WRAPPER_TEST], "serving", "false"),
-        ([WRAPPER], "inference", "true"),
-        ([WRAPPER_TEST, MODEL], "inference", "true"),
-        ([PIPELINE, "README.md"], "inference", "true"),
+        ([WRAPPER, WRAPPER_TEST, "README.md"], "serving", "false"),
+        ([WRAPPER, WRAPPER_TEST, "tools/check_docs_github_links.py"], "all", "true"),
+        (["paddlex/inference/serving/name_mappings.py"], "all", "true"),
+        (["paddlex/inference/models/layout_analysis/result.py"], "all", "true"),
+        (["paddlex/inference/models/object_detection/result.py"], "all", "true"),
+        ([WRAPPER], "all", "true"),
+        ([WRAPPER_TEST, MODEL], "all", "true"),
+        ([PIPELINE, "README.md"], "all", "true"),
         ([WRAPPER, WRAPPER_TEST, "setup.py"], "all", "true"),
         (["tests/new/test_something.py"], "all", "true"),
         ([], "all", "true"),
@@ -165,6 +170,21 @@ def test_bad_base_fails(tmp_path):
 def test_cpu_selection(tmp_path, paths, suite, gpu):
     result = run_scope(tmp_path, paths)
     assert (result["SUITE"], result["GPU"]) == (suite, gpu)
+
+
+def test_unchanged_wrapper_test_keeps_gpu(tmp_path):
+    # Both commits contain the same regression test. Only _app.py changes.
+    result = run_scope(tmp_path, [WRAPPER, WRAPPER_TEST], original=[WRAPPER_TEST])
+    assert result == {"TEST_RANGE": "inference", "SUITE": "all", "GPU": "true"}
+
+
+def test_moved_wrapper_test_keeps_gpu(tmp_path):
+    result = run_scope(
+        tmp_path,
+        [WRAPPER, "tests/inference/serving/test_app.py"],
+        original=[WRAPPER_TEST],
+    )
+    assert result["SUITE"] == "all" and result["GPU"] == "true"
 
 
 def test_deleting_wrapper_test_keeps_gpu(tmp_path):
@@ -226,14 +246,22 @@ def test_paddletest_adapter():
     else
         pre-commit run --show-diff-on-failure --all-files
     fi
+    pre-commit
     bash model_tests.sh
 """
     updated = prepare(driver)
     assert "pip install pre-commit" not in updated
     assert "pre-commit run" not in updated
+    assert not any(line.strip() == "pre-commit" for line in updated.splitlines())
     assert 'pip install "$PADDLE_INSTALL_VERSION"' in updated
     assert updated.endswith("    bash model_tests.sh\n")
     assert prepare(updated) == updated
     subprocess.run(["bash", "-n"], input=updated, text=True, check=True)
-    with pytest.raises(ValueError):
-        prepare("pre-commit run && run_training\n")
+    for command in (
+        "pre-commit run && run_training",
+        "pip3 install pre-commit==4.3.0",
+        "python -m pip install pre-commit",
+        "python3.11 -m pre-commit run",
+    ):
+        with pytest.raises(ValueError, match="Unrecognized PaddleTest"):
+            prepare(command)

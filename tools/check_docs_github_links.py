@@ -67,6 +67,8 @@ def find_broken_internal_links(root):
     from markdown import markdown
 
     for path in sorted(Path(root).rglob("*.md")):
+        if not path.is_file():
+            continue
         html = markdown(path.read_text(encoding="utf-8"), extensions=["fenced_code"])
         for anchor in BeautifulSoup(html, "html.parser").find_all("a", href=True):
             href = anchor["href"]
