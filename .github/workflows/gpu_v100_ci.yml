@@ -4,9 +4,10 @@ on:
   pull_request:
     branches:
       - develop
-    paths-ignore:
-      - '**.md'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.event.pull_request.number || github.ref }}-gpu-ci
@@ -23,7 +24,212 @@ env:
   CI_CLEAR_HOST_CACHE: "0"
 
 jobs:
+  plan:
+    name: Select tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      suite: ${{ steps.scope.outputs.SUITE }}
+      gpu: ${{ steps.scope.outputs.GPU }}
+      test_range: ${{ steps.scope.outputs.TEST_RANGE }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: base
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git rev-parse --verify HEAD^1)
+          else
+            base=$(git rev-parse --verify HEAD^1 2>/dev/null || git hash-object -w -t tree /dev/null)
+          fi
+          echo "CI_BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Detect test scope
+        id: scope
+        # Keep the selector in the reviewed workflow. Never import PR code on the runner.
+        shell: python3 -I -S {0}
+        run: |
+          import os
+          import subprocess
+          from collections import Counter
+          from pathlib import Path
+
+          # Splitting renames into delete/add covers both sides. Preserve unusual filenames.
+          diff = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "-z",
+              os.environ["CI_BASE_SHA"], "HEAD", "--",
+          ])
+          paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
+
+          def classify(path):
+              if path.endswith(".md") or path in {
+                  "mkdocs.yml", "tools/check_docs_github_links.py", "tools/resolve_doc_github_refs.py",
+                  "tests/test_docs_github_links.py",
+              }:
+                  return "docs"
+              if path.startswith("paddlex/configs/pipelines/"):
+                  return "pipeline"
+              # Tests mirror inference subtrees, sometimes without the inference/ prefix.
+              for root in ("paddlex/inference/", "tests/inference/", "tests/"):
+                  if path.startswith(root):
+                      relative = path[len(root):]
+                      break
+              else:
+                  return "other"
+
+              if relative.startswith("pipelines/"):
+                  return "pipeline"
+              if relative.startswith("common/result/converter/"):
+                  return "inference"
+              if relative.startswith((
+                  "common/", "utils/", "models/bindings/", "models/common/", "models/engines/",
+                  "models/hpi/", "models/predictors/", "models/runners/", "models/utils/",
+              )) or relative == "models/test_official_models.py":
+                  return "shared"
+              if relative.startswith(("models/", "genai/", "serving/")):
+                  return "inference"
+              return "other"
+
+          counts = Counter(map(classify, paths))
+          # PaddleTest scopes are nested. An empty TEST_RANGE selects the full PR suite.
+          scopes = {
+              "pipeline": "configured pipelines",
+              "inference": "official model predictions + configured pipelines",
+              "": "dataset checks + train/evaluate/predict/export + configured pipelines",
+          }
+          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+              selected, reason = "", "manual full regression"
+          elif not paths:
+              selected, reason = "", "empty diff"
+          elif counts["other"]:
+              selected, reason = "", "changes outside the inference scope"
+          elif counts["shared"]:
+              selected, reason = "", "shared inference components"
+          elif counts["inference"]:
+              selected, reason = "inference", "inference code or tests"
+          else:
+              selected, reason = "pipeline", "pipeline code, pipeline tests or documentation"
+
+          # Only waive GPU coverage when the corresponding CPU suite is available.
+          suite, gpu = "all", True
+          code = {p for p in paths if classify(p) != "docs"}
+          wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
+          wrapper_paths = {"paddlex/inference/serving/basic_serving/_app.py", wrapper_test}
+          if selected and not code:
+              suite, gpu, reason = "docs", False, "documentation only"
+          elif (
+              selected and code <= wrapper_paths and Path(wrapper_test).is_file()
+              and not any(p.endswith(".py") and classify(p) == "docs" for p in paths)
+          ):
+              suite, gpu, reason = "serving", False, "wrapper with CPU regression tests"
+          elif selected:
+              suite = "inference"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"TEST_RANGE={selected}", file=output)
+              print(f"SUITE={suite}", file=output)
+              print(f"GPU={str(gpu).lower()}", file=output)
+
+          breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+          gpu_scope = (selected or "full") if gpu else "skipped"
+          summary = (
+              f"### CPU — {suite} / GPU — {gpu_scope}\n\n"
+              f"- Reason — {reason} ({breakdown or 'no files'})\n"
+              f"- PaddleTest — {scopes[selected] if gpu else 'covered by CPU checks'}\n"
+          )
+          print(summary)
+          for path in paths:
+              print(f"  [{classify(path)}] {ascii(path)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+              print(summary, file=output)
+
+  quality:
+    name: Code quality and documentation
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check changed files
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          python -m pip install pre-commit==4.3.0 clang-format==13.0.0
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            pre-commit run --show-diff-on-failure --from-ref "$BASE" --to-ref HEAD
+          else
+            pre-commit run --show-diff-on-failure --all-files
+          fi
+      - name: Check documentation links
+        run: |
+          python -m pip install Markdown beautifulsoup4
+          python tools/check_docs_github_links.py --repo-slug PaddlePaddle/PaddleX \
+            --forbidden-ref develop --forbidden-ref main --forbidden-ref master --internal
+
+  unit:
+    name: CPU tests (${{ needs.plan.outputs.suite }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      SUITE: ${{ needs.plan.outputs.suite }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies and run pytest
+        run: |
+          python -m pip install pytest PyYAML Markdown beautifulsoup4
+          case "$SUITE" in
+            docs)
+              paths=(tests/test_docs_github_links.py) ;;
+            serving)
+              python -m pip install '.[serving]'
+              paths=(tests/inference/serving/test_app_pipeline_wrapper.py) ;;
+            inference|all)
+              python -m pip install '.[ocr,serving]' lightgbm
+              paths=(tests)
+              if [[ "$SUITE" == inference ]]; then
+                # Discover new and nested inference tests as well as existing groups.
+                paths+=(--ignore=tests/hps)
+              fi ;;
+            *) exit 1 ;;
+          esac
+          python -m pip check
+          python -m pytest -q -ra -o junit_family=legacy --junitxml="$RUNNER_TEMP/unit.xml" "${paths[@]}"
+          python - <<'PYTEST'
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "unit.xml"))
+          cases = list(report.iter("testcase"))
+          modules = {case.get("file") for case in cases}
+          ran = {case.get("file") for case in cases if case.find("skipped") is None}
+          if not ran or modules - ran:
+              raise SystemExit(f"No CPU tests ran for {modules - ran or 'this suite'}")
+          PYTEST
+
+  # Keep the job ID checked by the self-hosted runner. The required check is below.
   CI_GPU:
+    name: PaddleTest GPU
+    needs: [plan, quality, unit]
+    if: success() && needs.plan.outputs.gpu == 'true'
     timeout-minutes: 360
     runs-on: [self-hosted, GPU-V100-2Card]
     steps:
@@ -90,91 +296,6 @@ jobs:
             echo "CI_BASE_SHA=$(git hash-object -w -t tree /dev/null)" >> "$GITHUB_ENV"
           fi
 
-      - name: Detect test scope
-        id: scope
-        # Keep the selector in the reviewed workflow. Never import PR code on the runner.
-        shell: python3 -I -S {0}
-        working-directory: PaddleX
-        run: |
-          import os
-          import subprocess
-          from collections import Counter
-
-          # Splitting renames into delete/add covers both sides. Preserve unusual filenames.
-          diff = subprocess.check_output([
-              "git", "diff", "--name-only", "--no-renames", "-z",
-              os.environ["CI_BASE_SHA"], "HEAD", "--",
-          ])
-          paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
-
-          def classify(path):
-              if path.endswith(".md") or path == "mkdocs.yml":
-                  return "docs"
-              if path.startswith("paddlex/configs/pipelines/"):
-                  return "pipeline"
-              # Tests mirror inference subtrees, sometimes without the inference/ prefix.
-              for root in ("paddlex/inference/", "tests/inference/", "tests/"):
-                  if path.startswith(root):
-                      relative = path[len(root):]
-                      break
-              else:
-                  return "other"
-
-              if relative.startswith("pipelines/"):
-                  return "pipeline"
-              if relative.startswith("common/result/converter/"):
-                  return "inference"
-              if relative.startswith((
-                  "common/", "utils/", "models/bindings/", "models/common/", "models/engines/",
-                  "models/hpi/", "models/predictors/", "models/runners/", "models/utils/",
-              )) or relative == "models/test_official_models.py":
-                  return "shared"
-              if relative.startswith(("models/", "genai/", "serving/")):
-                  return "inference"
-              return "other"
-
-          counts = Counter(map(classify, paths))
-          # PaddleTest scopes are nested. An empty TEST_RANGE selects the full PR suite.
-          scopes = {
-              "pipeline": "configured pipelines",
-              "inference": "official model predictions + configured pipelines",
-              "": "dataset checks + train/evaluate/predict/export + configured pipelines",
-          }
-          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
-              selected, reason = "", "manual full regression"
-          elif not paths:
-              selected, reason = "", "empty diff"
-          elif counts["other"]:
-              selected, reason = "", "changes outside the inference scope"
-          elif counts["shared"]:
-              selected, reason = "", "shared inference components"
-          elif counts["inference"]:
-              selected, reason = "inference", "inference code or tests"
-          else:
-              selected, reason = "pipeline", "pipeline code, pipeline tests or documentation"
-
-          md = sum(p.endswith(".md") for p in paths)
-          # PaddleTest exits after link checks when WITHOUT_MD_NUM is zero.
-          non_docs = len(paths) - counts["docs"]
-          if not selected:
-              non_docs = max(1, non_docs)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"TEST_RANGE={selected}", file=output)
-              print(f"MD_NUM={md}", file=output)
-              print(f"WITHOUT_MD_NUM={non_docs}", file=output)
-
-          breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
-          summary = (
-              f"### GPU scope — {selected or 'full'}\n\n"
-              f"- Reason — {reason} ({breakdown or 'no files'})\n"
-              f"- PaddleTest — {scopes[selected]}\n"
-          )
-          print(summary)
-          for path in paths:
-              print(f"  [{classify(path)}] {ascii(path)}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-              print(summary, file=output)
-
       - name: Download PaddleTest and copy ci scripts
         run: |
           trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
@@ -186,9 +307,10 @@ jobs:
       - name: Run CI unittest
         env:
           docker_image: ${{ env.PADDLEX_IMAGE }}
-          TEST_RANGE: ${{ steps.scope.outputs.TEST_RANGE }}
-          MD_NUM: ${{ steps.scope.outputs.MD_NUM }}
-          WITHOUT_MD_NUM: ${{ steps.scope.outputs.WITHOUT_MD_NUM }}
+          TEST_RANGE: ${{ needs.plan.outputs.test_range }}
+          # The CPU job already checked links. Keep the runner adapter's numeric interface.
+          MD_NUM: "0"
+          WITHOUT_MD_NUM: "1"
         run: |
           trap 'echo "- GPU container — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           # Pull proxy from the runner's global git config (set via
@@ -254,5 +376,29 @@ jobs:
               export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
               export DEVICE_ID=${cudaid2}
               export MEM_SIZE=32
+              python tools/prepare_gpu_ci.py ci/ci_run.sh
+              bash -n ci/ci_run.sh
               bash ci/ci_run.sh
             '
+
+  required:
+    name: CI_GPU
+    if: always()
+    needs: [plan, quality, unit, CI_GPU]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required results
+        env:
+          PLAN: ${{ needs.plan.result }}
+          QUALITY: ${{ needs.quality.result }}
+          UNIT: ${{ needs.unit.result }}
+          GPU_REQUIRED: ${{ needs.plan.outputs.gpu }}
+          GPU_RESULT: ${{ needs.CI_GPU.result }}
+        run: |
+          echo "plan=$PLAN quality=$QUALITY unit=$UNIT gpu=$GPU_RESULT required=$GPU_REQUIRED"
+          [[ "$PLAN" == success && "$QUALITY" == success && "$UNIT" == success ]] || exit 1
+          case "$GPU_REQUIRED/$GPU_RESULT" in
+            true/success|false/skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac

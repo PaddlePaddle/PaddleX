@@ -89,3 +89,28 @@ def test_resolve_doc_github_refs_replaces_placeholders(tmp_path):
         doc_path.read_text(encoding="utf-8")
         == "[config](https://github.com/PaddlePaddle/PaddleX/blob/release/3.5/paddlex/config.yaml)\n"
     )
+
+
+def test_internal_links(tmp_path):
+    checker = _load_tool("check_docs_github_links")
+    (tmp_path / "with space.md").touch()
+    path = tmp_path / "guide.md"
+    path.write_text(
+        "[anchor](#section) [local](with%20space.md?ref=v1#name) "
+        "[external](https://example.org/abc) [bad](missing.md#name)\n"
+        "\n```md\n[example](other.md)\n```\n",
+        encoding="utf-8",
+    )
+    assert list(checker.find_broken_internal_links(tmp_path)) == [
+        (path, "missing.md#name")
+    ]
+    args = [
+        "--root",
+        str(tmp_path),
+        "--repo-slug",
+        "org/repo",
+        "--forbidden-ref",
+        "main",
+    ]
+    assert checker.main(args) == 0
+    assert checker.main([*args, "--internal"]) == 1

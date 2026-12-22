@@ -16,6 +16,7 @@
 """Exercise the actual CI scope step with a temporary Git checkout."""
 
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,9 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/gpu_v100_ci.yml"
+JOBS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+WRAPPER = "paddlex/inference/serving/basic_serving/_app.py"
+WRAPPER_TEST = "tests/inference/serving/test_app_pipeline_wrapper.py"
 PIPELINE = "paddlex/inference/pipelines/ocr/pipeline.py"
 MODEL = "paddlex/inference/models/image_unwarping/predictor.py"
 TRAIN = "paddlex/modules/image_classification/model_list.py"
@@ -50,9 +54,7 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
         (tmp_path / name).unlink()
     commit(paths)
 
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["CI_GPU"][
-        "steps"
-    ]
+    steps = JOBS["plan"]["steps"]
     step = next(s for s in steps if s.get("id") == "scope")
     script = tmp_path / "scope.py"
     script.write_text(step["run"], encoding="utf-8")
@@ -70,7 +72,10 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
         check=True,
     )
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert (values["TEST_RANGE"] or "full") in summary.read_text()
+    expected = (
+        (values["TEST_RANGE"] or "full") if values["GPU"] == "true" else "skipped"
+    )
+    assert f"GPU — {expected}" in summary.read_text()
     return values
 
 
@@ -124,15 +129,15 @@ def test_deleted_model(tmp_path):
 def test_manual_regression(tmp_path):
     result = run_scope(tmp_path, ["README.md"], event="workflow_dispatch")
     assert result["TEST_RANGE"] == ""
-    assert result["WITHOUT_MD_NUM"] != "0"
+    assert result["GPU"] == "true" and result["SUITE"] == "all"
 
 
-def test_paths_and_doc_counts(tmp_path):
+def test_unusual_paths(tmp_path):
     paths = ["docs/guide.md", "mkdocs.yml", "tests/models/test a\nTEST_RANGE=.py"]
     assert run_scope(tmp_path, paths) == {
         "TEST_RANGE": "inference",
-        "MD_NUM": "1",
-        "WITHOUT_MD_NUM": "1",
+        "SUITE": "inference",
+        "GPU": "true",
     }
 
 
@@ -140,3 +145,95 @@ def test_bad_base_fails(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         run_scope(tmp_path, [PIPELINE], base="does-not-exist")
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    "paths,suite,gpu",
+    [
+        (["docs/guide.md", "mkdocs.yml"], "docs", "false"),
+        (["tests/test_docs_github_links.py"], "docs", "false"),
+        ([WRAPPER, WRAPPER_TEST], "serving", "false"),
+        ([WRAPPER_TEST], "serving", "false"),
+        ([WRAPPER], "inference", "true"),
+        ([WRAPPER_TEST, MODEL], "inference", "true"),
+        ([PIPELINE, "README.md"], "inference", "true"),
+        ([WRAPPER, WRAPPER_TEST, "setup.py"], "all", "true"),
+        (["tests/new/test_something.py"], "all", "true"),
+        ([], "all", "true"),
+    ],
+)
+def test_cpu_selection(tmp_path, paths, suite, gpu):
+    result = run_scope(tmp_path, paths)
+    assert (result["SUITE"], result["GPU"]) == (suite, gpu)
+
+
+def test_deleting_wrapper_test_keeps_gpu(tmp_path):
+    result = run_scope(tmp_path, [WRAPPER], original=[WRAPPER_TEST])
+    assert result["GPU"] == "true"
+
+
+def test_gpu_job_dependencies():
+    gpu, required = JOBS["CI_GPU"], JOBS["required"]
+    assert set(gpu["needs"]) == {"plan", "quality", "unit"}
+    assert gpu["if"] == "success() && needs.plan.outputs.gpu == 'true'"
+    assert gpu["name"] != required["name"] == "CI_GPU"
+    assert required["if"] == "always()"
+    assert set(required["needs"]) == {*gpu["needs"], "CI_GPU"}
+    assert all(
+        "self-hosted" not in JOBS[job]["runs-on"] for job in (*gpu["needs"], "required")
+    )
+
+
+@pytest.mark.parametrize(
+    "plan,quality,unit,needed,gpu,success",
+    [
+        ("success", "success", "success", "true", "success", True),
+        ("success", "success", "success", "false", "skipped", True),
+        ("failure", "skipped", "skipped", "", "skipped", False),
+        ("success", "failure", "success", "true", "skipped", False),
+        ("success", "success", "failure", "false", "skipped", False),
+        ("success", "success", "cancelled", "true", "skipped", False),
+        ("success", "success", "success", "true", "skipped", False),
+        ("success", "success", "success", "true", "failure", False),
+        ("success", "success", "success", "true", "cancelled", False),
+        ("success", "success", "success", "", "skipped", False),
+    ],
+)
+def test_required_result(plan, quality, unit, needed, gpu, success):
+    step = JOBS["required"]["steps"][-1]
+    result = subprocess.run(
+        ["bash", "-ec", step["run"]],
+        env=dict(
+            os.environ,
+            PLAN=plan,
+            QUALITY=quality,
+            UNIT=unit,
+            GPU_REQUIRED=needed,
+            GPU_RESULT=gpu,
+        ),
+    )
+    assert (result.returncode == 0) == success
+
+
+def test_paddletest_adapter():
+    prepare = runpy.run_path(str(WORKFLOW.parents[2] / "tools/prepare_gpu_ci.py"))[
+        "prepare_driver"
+    ]
+    driver = """pip install "$PADDLE_INSTALL_VERSION"
+    pip install pre-commit==4.3.0 || exit 1
+    if [[ -n $CI_BASE_SHA ]]; then
+        pre-commit run --show-diff-on-failure --from-ref "$CI_BASE_SHA" --to-ref HEAD
+    else
+        pre-commit run --show-diff-on-failure --all-files
+    fi
+    bash model_tests.sh
+"""
+    updated = prepare(driver)
+    assert "pip install pre-commit" not in updated
+    assert "pre-commit run" not in updated
+    assert 'pip install "$PADDLE_INSTALL_VERSION"' in updated
+    assert updated.endswith("    bash model_tests.sh\n")
+    assert prepare(updated) == updated
+    subprocess.run(["bash", "-n"], input=updated, text=True, check=True)
+    with pytest.raises(ValueError):
+        prepare("pre-commit run && run_training\n")
