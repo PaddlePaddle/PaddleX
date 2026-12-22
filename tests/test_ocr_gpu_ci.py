@@ -29,7 +29,9 @@ spec.loader.exec_module(ci)
 
 
 def test_gpu_case_inventory():
-    assert ci.select_cases("verify") == list(ci.CASES)
+    assert ci.select_cases("verify") == [
+        case for case in ci.CASES if case != "PP-StructureV3"
+    ]
     assert ci.select_cases("doc_preprocessor,layout,ocr") == list(ci.CASES)
     for group in ci.GROUPS:
         cases = ci.select_cases(group)
@@ -40,6 +42,17 @@ def test_gpu_case_inventory():
     assert ci.select_cases("doc_preprocessor")[:2] == ["UVDoc", "OCR"]
     assert "doc_preprocessor" in ci.select_cases("doc_preprocessor")
     assert ci.select_cases("doc_preprocessor,ocr").count("layout_parsing") == 1
+
+
+def test_layout_exercises_table_postprocessing():
+    assert ci.select_cases("layout").count("table_recognition") == 1
+    assert ci.select_cases("layout,ocr").count("table_recognition") == 1
+    assert ci.PIPELINES["table_recognition"] == (
+        "table_recognition.jpg",
+        "table_res_list",
+    )
+    with pytest.raises(ValueError, match="empty table_res_list"):
+        ci.check_result("table_recognition", {"table_res_list": []})
 
 
 def test_incomplete_selection_fails(monkeypatch):

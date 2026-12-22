@@ -66,13 +66,24 @@ GROUPS = {
         "formula_recognition",
     ),
     "ocr": ("PP-OCRv4_mobile_det", "PP-OCRv4_mobile_rec", *OCR_CONSUMERS),
-    "layout": ("PP-DocLayoutV3", "PP-DocLayoutV4", "layout_parsing", "PP-StructureV3"),
+    "layout": (
+        "PP-DocLayoutV3",
+        "PP-DocLayoutV4",
+        "layout_parsing",
+        "PP-StructureV3",
+        # The paper sample need not contain a table. Exercise the shared
+        # layout postprocessing on a dedicated table image too.
+        "table_recognition",
+    ),
 }
 
 
 def select_cases(groups):
     names = GROUPS if groups == "verify" else groups.split(",")
     selected = {case for name in names for case in GROUPS[name]}
+    if groups == "verify":
+        # A clean PaddleTest container runs the default pipeline in this job.
+        selected.remove("PP-StructureV3")
     if (
         not selected.intersection(MODELS)
         or not selected.intersection(PIPELINES)

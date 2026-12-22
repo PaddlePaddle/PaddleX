@@ -209,6 +209,8 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
         ),
         (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "doc_preprocessor"),
         (["paddlex/configs/pipelines/PP-StructureV3.yaml"], "layout"),
+        (["paddlex/inference/pipelines/layout_parsing/utils.py"], "layout"),
+        (["paddlex/inference/pipelines/layout_parsing/merge_table.py"], "layout"),
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
         (["paddlex/inference/models/text_recognition/processors.py"], "ocr"),
         (
@@ -328,50 +330,67 @@ def test_paddletest_adapter():
 
 
 @pytest.mark.parametrize(
-    "groups, targeted, full",
-    [("", False, True), ("doc_preprocessor,ocr", True, False), ("verify", True, True)],
+    "groups, expected",
+    [
+        ("", ["paddletest"]),
+        ("layout", ["layout"]),
+        ("doc_preprocessor,ocr", ["doc_preprocessor,ocr"]),
+        ("verify", ["verify", "paddletest"]),
+    ],
 )
-def test_gpu_container_dispatch(tmp_path, groups, targeted, full):
-    script = next(
-        step["run"]
-        for step in JOBS["CI_GPU"]["steps"]
-        if step["name"] == "Run CI unittest"
+def test_gpu_container_dispatch(tmp_path, groups, expected):
+    step = next(
+        step for step in JOBS["CI_GPU"]["steps"] if step["name"] == "Run CI unittest"
     )
-    command = script.split("/bin/bash -c ", 1)[1].strip()
-    assert command[0] == command[-1] == "'"
-    # Replace the environment setup with recording functions. Run the dispatch
-    # under bash -e, just like the job, including the two possible exit paths.
-    start = command.index('cases="')
-    body = command[start:-1].replace("${{ needs.plan.outputs.ocr_cases }}", groups)
-    stub = """
-    python() { echo "python $*"; }
-    timeout() { echo "timeout $*"; return "$STATUS"; }
-    bash() { echo "bash $*"; }
+    assert step["env"]["OCR_CASES"] == "${{ needs.plan.outputs.ocr_cases }}"
+    assert "needs.plan.outputs.ocr_cases" not in step["run"]
+    # Run the workflow loop. Stub Docker and record the program selected by
+    # each container. Only forward OCR_CASES if it was passed with -e.
+    script = step["run"][step["run"].index("suites=(") :]
+    # Skip the image-specific setup before the in-container dispatch.
+    script = (
+        script[: script.index("set -ex")]
+        + script[script.index('if [[ -n "$OCR_CASES" ]]') :]
+    )
+    for key in ("run_id", "event.pull_request.number", "base_ref"):
+        script = script.replace("${{ github." + key + " }}", "test")
+    stub = r"""
+    docker() (
+        unset OCR_CASES
+        while (( $# > 1 )); do
+            if [[ "$1" == -e && "$2" == OCR_CASES=* ]]; then
+                export "$2"
+            fi
+            shift
+        done
+        : "${OCR_CASES?missing Docker variable}"
+        python() { :; }
+        timeout() { echo "${@: -1}"; return "$STATUS"; }
+        bash() { if [[ $1 == ci/ci_run.sh ]]; then echo paddletest; fi; }
+        export -f python timeout bash
+        command bash -ec "$1"
+    )
     """
 
     def run(status):
         return subprocess.run(
-            ["bash", "-ec", stub + body],
+            ["bash", "-ec", stub + script],
             cwd=tmp_path,
-            env=dict(os.environ, STATUS=str(status)),
+            env=dict(os.environ, OCR_CASES=groups, STATUS=str(status)),
             text=True,
             capture_output=True,
         )
 
     success = run(0)
-    assert success.returncode == 0
-    assert ("tools/run_ocr_gpu_ci.py" in success.stdout) == targeted
-    assert ("bash ci/ci_run.sh" in success.stdout) == full
-    if full:
-        assert f"ci/ci_run.sh --ocr-cases {groups}" in success.stdout
-    if targeted:
-        assert f"tools/run_ocr_gpu_ci.py {groups}" in success.stdout
+    assert success.returncode == 0, success.stderr
+    assert success.stdout.splitlines() == expected
+    if groups:
         failure = run(1)
         assert failure.returncode != 0
-        assert "bash ci/ci_run.sh" not in failure.stdout
+        assert "paddletest" not in failure.stdout
 
 
-def test_structure_runs_once_with_or_without_upstream_exclusion(tmp_path):
+def test_paddletest_enables_structure_with_or_without_upstream_exclusion(tmp_path):
     configure = runpy.run_path(str(WORKFLOW.parents[2] / "tools/prepare_gpu_ci.py"))[
         "configure_structure"
     ]
@@ -382,11 +401,8 @@ def test_structure_runs_once_with_or_without_upstream_exclusion(tmp_path):
     blocklist.write_text(entry + other)
     config.write_text("ocr: layout_parsing: demo.png\n")
     with pytest.raises(ValueError, match="Missing PaddleTest input"):
-        configure(tmp_path, already_tested=False)
+        configure(tmp_path)
     config.write_text("ocr: PP-StructureV3: demo.png\n")
     for _ in range(2):
-        configure(tmp_path, already_tested=False)
+        configure(tmp_path)
         assert blocklist.read_text() == other
-    for _ in range(2):
-        configure(tmp_path, already_tested=True)
-        assert blocklist.read_text() == other + entry

@@ -186,13 +186,13 @@ jobs:
           descriptions = {
               "doc_preprocessor": "orientation classification, image unwarping, OCR and downstream document pipelines",
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
-              "layout": "PP-DocLayoutV3/V4, layout parsing and default PP-StructureV3",
+              "layout": "PP-DocLayoutV3/V4, layout parsing and table recognition",
           }
           if cases:
               for group in (descriptions if cases == "verify" else cases.split(",")):
                   summary += f"- {group} — {descriptions[group]}\n"
           if cases == "verify":
-              summary += "- Verify all OCR cases before PaddleTest\n"
+              summary += "- Verify OCR cases, then run default PP-StructureV3 in a fresh PaddleTest container\n"
           if gpu and cases in ("", "verify"):
               summary += f"- PaddleTest — {scopes[selected]}\n"
           if gpu:
@@ -361,6 +361,7 @@ jobs:
         env:
           docker_image: ${{ env.PADDLEX_IMAGE }}
           TEST_RANGE: ${{ needs.plan.outputs.test_range }}
+          OCR_CASES: ${{ needs.plan.outputs.ocr_cases }}
           # The CPU job already checked links. Keep the runner adapter's numeric interface.
           MD_NUM: "0"
           WITHOUT_MD_NUM: "1"
@@ -376,71 +377,77 @@ jobs:
           docker_name="PaddleX_gha_${{ github.run_id }}_${{ github.run_attempt }}"
           docker rm -f "${docker_name}" 2>/dev/null || true
 
-          docker run --rm \
-            --gpus all \
-            --name "${docker_name}" \
-            --shm-size=128g \
-            --net=host \
-            -v "$(pwd)/PaddleX:/workspace" \
-            --mount "type=volume,source=paddlex_gpu_ci_pip_py${PY_VERSION},target=/root/.cache/pip" \
-            --mount "type=volume,source=paddlex_gpu_ci_precommit_py${PY_VERSION},target=/root/.cache/pre-commit" \
-            -w /workspace \
-            -e "PYTHONPATH=/workspace:" \
-            -e "http_proxy=${HTTP_PROXY_VAL}" \
-            -e "https_proxy=${HTTPS_PROXY_VAL}" \
-            -e "HTTP_PROXY=${HTTP_PROXY_VAL}" \
-            -e "HTTPS_PROXY=${HTTPS_PROXY_VAL}" \
-            -e "no_proxy=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
-            -e "NO_PROXY=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
-            -e "GIT_HTTP_LOW_SPEED_LIMIT=1000" \
-            -e "GIT_HTTP_LOW_SPEED_TIME=15" \
-            -e "AGILE_JOB_BUILD_ID=${{ github.run_id }}" \
-            -e "AGILE_PULL_ID=${{ github.event.pull_request.number }}" \
-            -e "AGILE_COMPILE_BRANCH=${{ github.base_ref }}" \
-            -e "AGILE_PIPELINE_BUILD_NUMBER=${{ github.run_id }}" \
-            -e "py_version=${PY_VERSION}" \
-            -e "cudaid2=${CUDAID2}" \
-            -e "MD_NUM=${MD_NUM}" \
-            -e "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" \
-            -e "TEST_RANGE=${TEST_RANGE}" \
-            -e "CI_BASE_SHA=${CI_BASE_SHA}" \
-            -e "CI_CLEAR_HOST_CACHE=${CI_CLEAR_HOST_CACHE}" \
-            -e "USE_NEW_INFERENCE=1" \
-            -e "PADDLE_INSTALL_VERSION=${PADDLE_INSTALL_VERSION}" \
-            "${docker_image}" \
-            /bin/bash -c '
-              set -ex
-              ldconfig
-              nvidia-smi
-              df -hl
+          # Self-tests must exercise the regular PaddleTest path without any
+          # dependencies or model caches from the targeted run.
+          suites=("$OCR_CASES")
+          if [[ "$OCR_CASES" == verify ]]; then suites+=(""); fi
+          for OCR_CASES in "${suites[@]}"; do
+            docker run --rm \
+              --gpus all \
+              --name "${docker_name}" \
+              --shm-size=128g \
+              --net=host \
+              -v "$(pwd)/PaddleX:/workspace" \
+              --mount "type=volume,source=paddlex_gpu_ci_pip_py${PY_VERSION},target=/root/.cache/pip" \
+              --mount "type=volume,source=paddlex_gpu_ci_precommit_py${PY_VERSION},target=/root/.cache/pre-commit" \
+              -w /workspace \
+              -e "PYTHONPATH=/workspace:" \
+              -e "http_proxy=${HTTP_PROXY_VAL}" \
+              -e "https_proxy=${HTTPS_PROXY_VAL}" \
+              -e "HTTP_PROXY=${HTTP_PROXY_VAL}" \
+              -e "HTTPS_PROXY=${HTTPS_PROXY_VAL}" \
+              -e "no_proxy=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
+              -e "NO_PROXY=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
+              -e "GIT_HTTP_LOW_SPEED_LIMIT=1000" \
+              -e "GIT_HTTP_LOW_SPEED_TIME=15" \
+              -e "AGILE_JOB_BUILD_ID=${{ github.run_id }}" \
+              -e "AGILE_PULL_ID=${{ github.event.pull_request.number }}" \
+              -e "AGILE_COMPILE_BRANCH=${{ github.base_ref }}" \
+              -e "AGILE_PIPELINE_BUILD_NUMBER=${{ github.run_id }}" \
+              -e "py_version=${PY_VERSION}" \
+              -e "cudaid2=${CUDAID2}" \
+              -e "MD_NUM=${MD_NUM}" \
+              -e "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" \
+              -e "OCR_CASES=${OCR_CASES}" \
+              -e "TEST_RANGE=${TEST_RANGE}" \
+              -e "CI_BASE_SHA=${CI_BASE_SHA}" \
+              -e "CI_CLEAR_HOST_CACHE=${CI_CLEAR_HOST_CACHE}" \
+              -e "USE_NEW_INFERENCE=1" \
+              -e "PADDLE_INSTALL_VERSION=${PADDLE_INSTALL_VERSION}" \
+              "${docker_image}" \
+              /bin/bash -c '
+                set -ex
+                ldconfig
+                nvidia-smi
+                df -hl
 
-              echo "Python version: ${py_version}"
-              rm -rf run_env
-              mkdir run_env
-              ln -sf "$(which python${py_version})" run_env/python
-              ln -sf "$(which python${py_version})" run_env/python3
-              ln -sf "$(which pip${py_version})"    run_env/pip
-              export PATH=$PWD/run_env:${PATH}
+                echo "Python version: ${py_version}"
+                rm -rf run_env
+                mkdir run_env
+                ln -sf "$(which python${py_version})" run_env/python
+                ln -sf "$(which python${py_version})" run_env/python3
+                ln -sf "$(which pip${py_version})"    run_env/pip
+                export PATH=$PWD/run_env:${PATH}
 
-              python${py_version} -m pip config set global.index-url https://mirrors.bfsu.edu.cn/pypi/web/simple
+                python${py_version} -m pip config set global.index-url https://mirrors.bfsu.edu.cn/pypi/web/simple
 
-              # Both GPU paths use the same reviewed Paddle wheel.
-              git config --global --add safe.directory /workspace
-              export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
-              export DEVICE_ID=${cudaid2}
-              export MEM_SIZE=32
-              cases="${{ needs.plan.outputs.ocr_cases }}"
-              if [[ -n "$cases" ]]; then
-                python -m pip uninstall -y paddlepaddle
-                python -m pip install "$PADDLE_INSTALL_VERSION" -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
-                python -m pip install -e ".[ocr]"
-                PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$cases"
-                if [[ "$cases" != verify ]]; then exit 0; fi
-              fi
-              python tools/prepare_gpu_ci.py ci/ci_run.sh --ocr-cases "$cases"
-              bash -n ci/ci_run.sh
-              bash ci/ci_run.sh
-            '
+                # Both GPU paths use the same reviewed Paddle wheel.
+                git config --global --add safe.directory /workspace
+                export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
+                export DEVICE_ID=${cudaid2}
+                export MEM_SIZE=32
+                if [[ -n "$OCR_CASES" ]]; then
+                  python -m pip uninstall -y paddlepaddle
+                  python -m pip install "$PADDLE_INSTALL_VERSION" -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
+                  python -m pip install -e ".[ocr]"
+                  PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$OCR_CASES"
+                  exit 0
+                fi
+                python tools/prepare_gpu_ci.py ci/ci_run.sh
+                bash -n ci/ci_run.sh
+                bash ci/ci_run.sh
+              '
+          done
 
   required:
     name: CI_GPU
