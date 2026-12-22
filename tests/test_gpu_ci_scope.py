@@ -75,6 +75,8 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
     expected = (
         (values["TEST_RANGE"] or "full") if values["GPU"] == "true" else "skipped"
     )
+    if values["OCR_CASES"] not in ("", "verify"):
+        expected = f"targeted ({values['OCR_CASES']})"
     assert f"GPU — {expected}" in summary.read_text()
     return values
 
@@ -135,6 +137,7 @@ def test_manual_regression(tmp_path):
 def test_unusual_paths(tmp_path):
     paths = ["docs/guide.md", "mkdocs.yml", "tests/models/test a\nTEST_RANGE=.py"]
     assert run_scope(tmp_path, paths) == {
+        "OCR_CASES": "",
         "TEST_RANGE": "inference",
         "SUITE": "all",
         "GPU": "true",
@@ -175,7 +178,12 @@ def test_cpu_selection(tmp_path, paths, suite, gpu):
 def test_unchanged_wrapper_test_keeps_gpu(tmp_path):
     # Both commits contain the same regression test. Only _app.py changes.
     result = run_scope(tmp_path, [WRAPPER, WRAPPER_TEST], original=[WRAPPER_TEST])
-    assert result == {"TEST_RANGE": "inference", "SUITE": "all", "GPU": "true"}
+    assert result == {
+        "OCR_CASES": "",
+        "TEST_RANGE": "inference",
+        "SUITE": "all",
+        "GPU": "true",
+    }
 
 
 def test_moved_wrapper_test_keeps_gpu(tmp_path):
@@ -190,6 +198,51 @@ def test_moved_wrapper_test_keeps_gpu(tmp_path):
 def test_deleting_wrapper_test_keeps_gpu(tmp_path):
     result = run_scope(tmp_path, [WRAPPER], original=[WRAPPER_TEST])
     assert result["GPU"] == "true"
+
+
+@pytest.mark.parametrize(
+    "paths, groups",
+    [
+        ([MODEL, "tests/models/test_image_unwarping.py", "docs/a.md"], "uvdoc"),
+        (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "uvdoc"),
+        ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
+        (["paddlex/inference/models/text_recognition/processors.py"], "ocr"),
+        (
+            [
+                "paddlex/inference/models/layout_analysis/result.py",
+                "tests/models/test_layout_analysis_v4.py",
+            ],
+            "layout",
+        ),
+        (
+            [
+                MODEL,
+                PIPELINE,
+                "paddlex/inference/pipelines/layout_parsing/merge_table.py",
+            ],
+            "layout,ocr,uvdoc",
+        ),
+        ([MODEL, "paddlex/inference/utils/official_models.py"], ""),
+        ([MODEL, "paddlex/inference/models/image_classification/predictor.py"], ""),
+        ([PIPELINE, "tests/pipelines/test_unknown.py"], ""),
+        ([PIPELINE, TRAIN], ""),
+        (["paddlex/inference/pipelines/ocr_extra/a.py"], ""),
+        (["tools/run_ocr_gpu_ci.py"], "verify"),
+        ([".github/workflows/gpu_v100_ci.yml"], ""),
+    ],
+)
+def test_targeted_selection(tmp_path, paths, groups):
+    result = run_scope(tmp_path, paths)
+    assert result["OCR_CASES"] == groups
+    assert result["GPU"] == "true" and result["SUITE"] == "all"
+
+
+def test_targeted_rename_includes_both_sides(tmp_path):
+    assert run_scope(tmp_path, [PIPELINE], original=[MODEL])["OCR_CASES"] == "ocr,uvdoc"
+
+
+def test_manual_run_never_narrows(tmp_path):
+    assert not run_scope(tmp_path, [MODEL], event="workflow_dispatch")["OCR_CASES"]
 
 
 def test_gpu_job_dependencies():
@@ -265,3 +318,45 @@ def test_paddletest_adapter():
     ):
         with pytest.raises(ValueError, match="Unrecognized PaddleTest"):
             prepare(command)
+
+
+@pytest.mark.parametrize(
+    "groups, targeted, full",
+    [("", False, True), ("ocr,uvdoc", True, False), ("verify", True, True)],
+)
+def test_gpu_container_dispatch(tmp_path, groups, targeted, full):
+    script = next(
+        step["run"]
+        for step in JOBS["CI_GPU"]["steps"]
+        if step["name"] == "Run CI unittest"
+    )
+    command = script.split("/bin/bash -c ", 1)[1].strip()
+    assert command[0] == command[-1] == "'"
+    # Replace the environment setup with recording functions. Run the dispatch
+    # under bash -e, just like the job, including the two possible exit paths.
+    start = command.index('cases="')
+    body = command[start:-1].replace("${{ needs.plan.outputs.ocr_cases }}", groups)
+    stub = """
+    python() { echo "python $*"; }
+    timeout() { echo "timeout $*"; return "$STATUS"; }
+    bash() { echo "bash $*"; }
+    """
+
+    def run(status):
+        return subprocess.run(
+            ["bash", "-ec", stub + body],
+            cwd=tmp_path,
+            env=dict(os.environ, STATUS=str(status)),
+            text=True,
+            capture_output=True,
+        )
+
+    success = run(0)
+    assert success.returncode == 0
+    assert ("tools/run_ocr_gpu_ci.py" in success.stdout) == targeted
+    assert ("bash ci/ci_run.sh" in success.stdout) == full
+    if targeted:
+        assert f"tools/run_ocr_gpu_ci.py {groups}" in success.stdout
+        failure = run(1)
+        assert failure.returncode != 0
+        assert "bash ci/ci_run.sh" not in failure.stdout

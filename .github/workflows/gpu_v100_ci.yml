@@ -33,6 +33,7 @@ jobs:
       suite: ${{ steps.scope.outputs.SUITE }}
       gpu: ${{ steps.scope.outputs.GPU }}
       test_range: ${{ steps.scope.outputs.TEST_RANGE }}
+      ocr_cases: ${{ steps.scope.outputs.OCR_CASES }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -131,18 +132,69 @@ jobs:
           elif selected and wrapper in changes:
               reason = "serving change outside the paired wrapper test scope"
 
+          # Only narrow a nonempty PR scope if *every* code path is mapped.
+          # Never forward filenames to the GPU container, only these fixed case IDs.
+          def ocr_group(path):
+              if path in {"paddlex/configs/pipelines/OCR.yaml", "tests/pipelines/test_ocr.py"}:
+                  return "ocr"
+              if path in {"paddlex/configs/pipelines/doc_preprocessor.yaml", "tests/models/test_image_unwarping.py"}:
+                  return "uvdoc"
+              if path in {
+                  "paddlex/configs/pipelines/layout_parsing.yaml",
+                  "tests/models/test_layout_analysis_v4.py", "tests/models/test_layout_analysis_postprocess.py",
+                  "tests/pipelines/test_layout_unclip.py", "tests/pipelines/test_merge_table.py",
+              }:
+                  return "layout"
+              if not path.endswith(".py"):
+                  return None
+              for prefix in ("paddlex/inference/", "tests/inference/", "tests/"):
+                  if path.startswith(prefix):
+                      relative = path[len(prefix):]
+                      if relative.startswith(("models/image_unwarping/", "pipelines/doc_preprocessor/")):
+                          return "uvdoc"
+                      if relative.startswith(("models/text_detection/", "models/text_recognition/", "pipelines/ocr/")):
+                          return "ocr"
+                      if relative.startswith(("models/layout_analysis/", "pipelines/layout_parsing/")):
+                          return "layout"
+                      break
+              return None
+
+          cases = ""
+          if selected and gpu and changes:
+              groups = {ocr_group(p) for p in changes}
+              if None not in groups:
+                  cases = ",".join(sorted(groups))
+                  reason = "all code changes covered by OCR GPU cases"
+          elif "tools/run_ocr_gpu_ci.py" in changes and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              # Exercise the new runner itself in addition to the full regression.
+              cases = "verify"
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"OCR_CASES={cases}", file=output)
               print(f"TEST_RANGE={selected}", file=output)
               print(f"SUITE={suite}", file=output)
               print(f"GPU={str(gpu).lower()}", file=output)
 
           breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
           gpu_scope = (selected or "full") if gpu else "skipped"
+          if cases and cases != "verify":
+              gpu_scope = f"targeted ({cases})"
           summary = (
               f"### CPU — {suite} / GPU — {gpu_scope}\n\n"
               f"- Reason — {reason} ({breakdown or 'no files'})\n"
-              f"- PaddleTest — {scopes[selected] if gpu else 'covered by CPU checks'}\n"
           )
+          descriptions = {
+              "uvdoc": "UVDoc, OCR with unwarping, document preprocessing and downstream pipelines",
+              "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
+              "layout": "PP-DocLayoutV3/V4, layout parsing and PP-StructureV3 layout smoke test",
+          }
+          if cases:
+              for group in (descriptions if cases == "verify" else cases.split(",")):
+                  summary += f"- {group} — {descriptions[group]}\n"
+          if cases == "verify":
+              summary += "- Verify all OCR cases before PaddleTest\n"
+          if gpu and cases in ("", "verify"):
+              summary += f"- PaddleTest — {scopes[selected]}\n"
           print(summary)
           for path in paths:
               print(f"  [{classify(path)}] {ascii(path)}")
@@ -295,6 +347,7 @@ jobs:
           fi
 
       - name: Download PaddleTest and copy ci scripts
+        if: needs.plan.outputs.ocr_cases == '' || needs.plan.outputs.ocr_cases == 'verify'
         run: |
           trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           rm -rf PaddleTest PaddleTest.tar
@@ -369,11 +422,19 @@ jobs:
 
               python${py_version} -m pip config set global.index-url https://mirrors.bfsu.edu.cn/pypi/web/simple
 
-              # PaddleTest installs and verifies PADDLE_INSTALL_VERSION.
+              # Both GPU paths use the same reviewed Paddle wheel.
               git config --global --add safe.directory /workspace
               export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
               export DEVICE_ID=${cudaid2}
               export MEM_SIZE=32
+              cases="${{ needs.plan.outputs.ocr_cases }}"
+              if [[ -n "$cases" ]]; then
+                python -m pip uninstall -y paddlepaddle
+                python -m pip install "$PADDLE_INSTALL_VERSION" -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
+                python -m pip install -e ".[ocr]"
+                PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$cases"
+                if [[ "$cases" != verify ]]; then exit 0; fi
+              fi
               python tools/prepare_gpu_ci.py ci/ci_run.sh
               bash -n ci/ci_run.sh
               bash ci/ci_run.sh
