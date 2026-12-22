@@ -25,7 +25,7 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
 <tbody>
 <tr>
 <td>UVDoc</td>
-<td><a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_infer.tar">Inference Model</a>/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">Training Model</a></td>
+<td><a href="https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar">Inference Model</a>/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">Training Model</a></td>
 <td>0.179</td>
 <td>19.05 / 19.05</td>
 <td>- / 869.82</td>
@@ -91,6 +91,10 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
 Just a few lines of code can complete the inference of the Text Image Unwarping module, allowing you to easily switch between models under this module. You can also integrate the model inference of the the Text Image Unwarping module into your project.
 
 Before running the following code, please download the [demo image](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg) to your local machine.
+
+Keep `model_name="UVDoc"` when upgrading. PaddleX downloads the grid model into a separate cache. For offline inference, extract the [Paddle static model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar) or [ONNX model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1_onnx/resolve/archives/UVDoc_grid_v1_onnx_infer.tar) and set `model_dir` to the extracted directory containing `inference.yml`. For ONNX, also set `engine="onnxruntime"`. The old `UVDoc_infer.tar` returns a full image and is incompatible with the grid predictor.
+
+Both image dimensions must be below 32,767 pixels. A batch can contain pages of different sizes.
 
 ```python
 from paddlex import create_model
@@ -172,7 +176,7 @@ Relevant methods, parameters, and explanations are as follows:
 <td><code>engine</code></td>
 <td>Inference engine</td>
 <td><code>str | None</code></td>
-<td>Optional <code>paddle</code>, <code>paddle_static</code>, <code>paddle_dynamic</code>, <code>hpi</code>, <code>flexible</code>, <code>transformers</code>.</td>
+<td>Optional <code>paddle</code>, <code>paddle_static</code>, <code>paddle_dynamic</code>, <code>onnxruntime</code>, <code>hpi</code>, <code>flexible</code>, <code>transformers</code>.</td>
 <td><code>None</code></td>
 </tr>
 <tr>
