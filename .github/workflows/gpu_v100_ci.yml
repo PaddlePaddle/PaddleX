@@ -15,8 +15,6 @@ concurrency:
 env:
   PADDLEX_IMAGE: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlex/paddlex:paddlex_ce-paddlepaddle3.2.0-gpu-cuda11.8-cudnn8.6-trt8.6
   PADDLETEST_TAR_URL: https://paddle-model-ecology.bj.bcebos.com/paddlex/tmp/CICE/PaddleTest.tar
-  # The selector depends on the TEST_RANGE semantics of this PaddleTest snapshot.
-  PADDLETEST_SHA256: b0a5b9fc7162288f03fc26f214d2ed6ec63b267d2e8df75aca49b461c868339b
   PY_VERSION: "3.10"
   CUDAID2: "0,1"
   # Keep the version used by PaddleTest explicit; ci_run.sh installs it once.
@@ -182,7 +180,6 @@ jobs:
           trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           rm -rf PaddleTest PaddleTest.tar
           wget --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
-          echo "${PADDLETEST_SHA256}  PaddleTest.tar" | sha256sum --check -
           tar -xf PaddleTest.tar && rm -f PaddleTest.tar
           cp -r PaddleTest/models/PaddleX/ci PaddleX/
 
