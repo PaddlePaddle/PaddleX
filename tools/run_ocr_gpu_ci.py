@@ -59,7 +59,12 @@ OCR_CONSUMERS = (
     "seal_recognition",
 )
 GROUPS = {
-    "uvdoc": ("UVDoc", "doc_preprocessor", *OCR_CONSUMERS, "formula_recognition"),
+    "doc_preprocessor": (
+        "UVDoc",
+        "doc_preprocessor",
+        *OCR_CONSUMERS,
+        "formula_recognition",
+    ),
     "ocr": ("PP-OCRv4_mobile_det", "PP-OCRv4_mobile_rec", *OCR_CONSUMERS),
     "layout": ("PP-DocLayoutV3", "PP-DocLayoutV4", "layout_parsing", "PP-StructureV3"),
 }

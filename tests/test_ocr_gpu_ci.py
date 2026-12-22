@@ -30,16 +30,16 @@ spec.loader.exec_module(ci)
 
 def test_gpu_case_inventory():
     assert ci.select_cases("verify") == list(ci.CASES)
-    assert ci.select_cases("layout,ocr,uvdoc") == list(ci.CASES)
+    assert ci.select_cases("doc_preprocessor,layout,ocr") == list(ci.CASES)
     for group in ci.GROUPS:
         cases = ci.select_cases(group)
         assert set(cases).intersection(ci.MODELS)
         assert set(cases).intersection(ci.PIPELINES)
         assert cases.count("PP-StructureV3") == 1
         assert all(ci.CASES[case][0] in ci.SAMPLES for case in cases)
-    assert ci.select_cases("uvdoc")[:2] == ["UVDoc", "OCR"]
-    assert "doc_preprocessor" in ci.select_cases("uvdoc")
-    assert ci.select_cases("ocr,uvdoc").count("layout_parsing") == 1
+    assert ci.select_cases("doc_preprocessor")[:2] == ["UVDoc", "OCR"]
+    assert "doc_preprocessor" in ci.select_cases("doc_preprocessor")
+    assert ci.select_cases("doc_preprocessor,ocr").count("layout_parsing") == 1
 
 
 def test_incomplete_selection_fails(monkeypatch):
@@ -53,7 +53,7 @@ def test_incomplete_selection_fails(monkeypatch):
             ci.select_cases("bad")
 
 
-def test_uvdoc_shape_and_ocr_unwarping():
+def test_doc_preprocessor_shape_and_ocr_unwarping():
     image = np.zeros((96, 128, 3), dtype=np.uint8)
     ci.check_result("UVDoc", {"input_img": image, "doctr_img": image})
     for shape in [(1, 2, 8, 8), (8, 8, 2), (128, 96, 3)]:
@@ -110,7 +110,7 @@ def test_model_failure_stops_before_pipelines(monkeypatch):
     monkeypatch.setattr(ci, "sample", lambda root, name: root / name)
     monkeypatch.setattr(ci.subprocess, "run", fail)
     with pytest.raises(subprocess.CalledProcessError):
-        ci.main("uvdoc")
+        ci.main("doc_preprocessor")
     assert calls == ["UVDoc"]
 
 

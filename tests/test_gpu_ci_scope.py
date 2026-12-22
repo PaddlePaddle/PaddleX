@@ -203,8 +203,11 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
 @pytest.mark.parametrize(
     "paths, groups",
     [
-        ([MODEL, "tests/models/test_image_unwarping.py", "docs/a.md"], "uvdoc"),
-        (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "uvdoc"),
+        (
+            [MODEL, "tests/models/test_image_unwarping.py", "docs/a.md"],
+            "doc_preprocessor",
+        ),
+        (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "doc_preprocessor"),
         (["paddlex/configs/pipelines/PP-StructureV3.yaml"], "layout"),
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
         (["paddlex/inference/models/text_recognition/processors.py"], "ocr"),
@@ -221,7 +224,7 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
                 PIPELINE,
                 "paddlex/inference/pipelines/layout_parsing/merge_table.py",
             ],
-            "layout,ocr,uvdoc",
+            "doc_preprocessor,layout,ocr",
         ),
         ([MODEL, "paddlex/inference/utils/official_models.py"], ""),
         ([MODEL, "paddlex/inference/models/image_classification/predictor.py"], ""),
@@ -239,7 +242,10 @@ def test_targeted_selection(tmp_path, paths, groups):
 
 
 def test_targeted_rename_includes_both_sides(tmp_path):
-    assert run_scope(tmp_path, [PIPELINE], original=[MODEL])["OCR_CASES"] == "ocr,uvdoc"
+    assert (
+        run_scope(tmp_path, [PIPELINE], original=[MODEL])["OCR_CASES"]
+        == "doc_preprocessor,ocr"
+    )
 
 
 def test_manual_run_never_narrows(tmp_path):
@@ -323,7 +329,7 @@ def test_paddletest_adapter():
 
 @pytest.mark.parametrize(
     "groups, targeted, full",
-    [("", False, True), ("ocr,uvdoc", True, False), ("verify", True, True)],
+    [("", False, True), ("doc_preprocessor,ocr", True, False), ("verify", True, True)],
 )
 def test_gpu_container_dispatch(tmp_path, groups, targeted, full):
     script = next(

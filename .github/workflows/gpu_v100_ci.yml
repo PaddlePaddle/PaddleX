@@ -138,7 +138,7 @@ jobs:
               if path in {"paddlex/configs/pipelines/OCR.yaml", "tests/pipelines/test_ocr.py"}:
                   return "ocr"
               if path in {"paddlex/configs/pipelines/doc_preprocessor.yaml", "tests/models/test_image_unwarping.py"}:
-                  return "uvdoc"
+                  return "doc_preprocessor"
               if path in {
                   "paddlex/configs/pipelines/layout_parsing.yaml", "paddlex/configs/pipelines/PP-StructureV3.yaml",
                   "tests/models/test_layout_analysis_v4.py", "tests/models/test_layout_analysis_postprocess.py",
@@ -151,7 +151,7 @@ jobs:
                   if path.startswith(prefix):
                       relative = path[len(prefix):]
                       if relative.startswith(("models/image_unwarping/", "pipelines/doc_preprocessor/")):
-                          return "uvdoc"
+                          return "doc_preprocessor"
                       if relative.startswith(("models/text_detection/", "models/text_recognition/", "pipelines/ocr/")):
                           return "ocr"
                       if relative.startswith(("models/layout_analysis/", "pipelines/layout_parsing/")):
@@ -184,7 +184,7 @@ jobs:
               f"- Reason — {reason} ({breakdown or 'no files'})\n"
           )
           descriptions = {
-              "uvdoc": "UVDoc, OCR with unwarping, document preprocessing and downstream pipelines",
+              "doc_preprocessor": "orientation classification, image unwarping, OCR and downstream document pipelines",
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
               "layout": "PP-DocLayoutV3/V4, layout parsing and default PP-StructureV3",
           }
