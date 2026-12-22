@@ -35,10 +35,10 @@ def test_gpu_case_inventory():
         cases = ci.select_cases(group)
         assert set(cases).intersection(ci.MODELS)
         assert set(cases).intersection(ci.PIPELINES)
+        assert cases.count("PP-StructureV3") == 1
         assert all(ci.CASES[case][0] in ci.SAMPLES for case in cases)
     assert ci.select_cases("uvdoc")[:2] == ["UVDoc", "OCR"]
     assert "doc_preprocessor" in ci.select_cases("uvdoc")
-    assert "PP-StructureV3" in ci.select_cases("layout")
     assert ci.select_cases("ocr,uvdoc").count("layout_parsing") == 1
 
 
@@ -112,3 +112,24 @@ def test_model_failure_stops_before_pipelines(monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         ci.main("uvdoc")
     assert calls == ["UVDoc"]
+
+
+def test_structure_uses_pipeline_defaults(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    def create_pipeline(name, *, device):
+        assert name == "PP-StructureV3" and device == "gpu:0"
+        return SimpleNamespace(
+            predict=lambda path: iter([{"parsing_res_list": ["text"]}])
+        )
+
+    monkeypatch.setitem(
+        sys.modules, "paddle", SimpleNamespace(set_device=lambda device: None)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paddlex",
+        SimpleNamespace(create_model=None, create_pipeline=create_pipeline),
+    )
+    ci.run_case("PP-StructureV3", "demo_paper.png")

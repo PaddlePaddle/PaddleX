@@ -205,6 +205,7 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
     [
         ([MODEL, "tests/models/test_image_unwarping.py", "docs/a.md"], "uvdoc"),
         (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "uvdoc"),
+        (["paddlex/configs/pipelines/PP-StructureV3.yaml"], "layout"),
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
         (["paddlex/inference/models/text_recognition/processors.py"], "ocr"),
         (
@@ -355,8 +356,31 @@ def test_gpu_container_dispatch(tmp_path, groups, targeted, full):
     assert success.returncode == 0
     assert ("tools/run_ocr_gpu_ci.py" in success.stdout) == targeted
     assert ("bash ci/ci_run.sh" in success.stdout) == full
+    if full:
+        assert f"ci/ci_run.sh --ocr-cases {groups}" in success.stdout
     if targeted:
         assert f"tools/run_ocr_gpu_ci.py {groups}" in success.stdout
         failure = run(1)
         assert failure.returncode != 0
         assert "bash ci/ci_run.sh" not in failure.stdout
+
+
+def test_structure_runs_once_with_or_without_upstream_exclusion(tmp_path):
+    configure = runpy.run_path(str(WORKFLOW.parents[2] / "tools/prepare_gpu_ci.py"))[
+        "configure_structure"
+    ]
+    blocklist = tmp_path / "black_list.txt"
+    config = tmp_path / "pipeline_config.txt"
+    entry = "Pipeline:PP-StructureV3\n"
+    other = "Pipeline:doc_preprocessor\nPipeline:PP-StructureV3-other\n"
+    blocklist.write_text(entry + other)
+    config.write_text("ocr: layout_parsing: demo.png\n")
+    with pytest.raises(ValueError, match="Missing PaddleTest input"):
+        configure(tmp_path, already_tested=False)
+    config.write_text("ocr: PP-StructureV3: demo.png\n")
+    for _ in range(2):
+        configure(tmp_path, already_tested=False)
+        assert blocklist.read_text() == other
+    for _ in range(2):
+        configure(tmp_path, already_tested=True)
+        assert blocklist.read_text() == other + entry

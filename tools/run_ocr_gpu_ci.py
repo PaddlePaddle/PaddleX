@@ -51,7 +51,13 @@ PIPELINES = {
     "formula_recognition": ("general_formula_recognition.png", "formula_res_list"),
 }
 CASES = {**MODELS, **PIPELINES}
-OCR_CONSUMERS = ("OCR", "layout_parsing", "table_recognition", "seal_recognition")
+OCR_CONSUMERS = (
+    "OCR",
+    "layout_parsing",
+    "PP-StructureV3",
+    "table_recognition",
+    "seal_recognition",
+)
 GROUPS = {
     "uvdoc": ("UVDoc", "doc_preprocessor", *OCR_CONSUMERS, "formula_recognition"),
     "ocr": ("PP-OCRv4_mobile_det", "PP-OCRv4_mobile_rec", *OCR_CONSUMERS),
@@ -137,17 +143,6 @@ def run_case(case, path):
     paddle.set_device("gpu:0")
     if case in MODELS:
         predictor = create_model(case, device="gpu:0")
-    elif case == "PP-StructureV3":
-        from paddlex.inference.pipelines import load_pipeline_config
-
-        # Exercise the v2 layout parser without unrelated specialist models.
-        config = load_pipeline_config(case)
-        config.update(
-            use_table_recognition=False,
-            use_formula_recognition=False,
-            use_region_detection=False,
-        )
-        predictor = create_pipeline(config=config, device="gpu:0")
     else:
         predictor = create_pipeline(case, device="gpu:0")
     options = {"use_doc_unwarping": True} if case == "OCR" else {}

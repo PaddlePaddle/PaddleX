@@ -140,7 +140,7 @@ jobs:
               if path in {"paddlex/configs/pipelines/doc_preprocessor.yaml", "tests/models/test_image_unwarping.py"}:
                   return "uvdoc"
               if path in {
-                  "paddlex/configs/pipelines/layout_parsing.yaml",
+                  "paddlex/configs/pipelines/layout_parsing.yaml", "paddlex/configs/pipelines/PP-StructureV3.yaml",
                   "tests/models/test_layout_analysis_v4.py", "tests/models/test_layout_analysis_postprocess.py",
                   "tests/pipelines/test_layout_unclip.py", "tests/pipelines/test_merge_table.py",
               }:
@@ -186,7 +186,7 @@ jobs:
           descriptions = {
               "uvdoc": "UVDoc, OCR with unwarping, document preprocessing and downstream pipelines",
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
-              "layout": "PP-DocLayoutV3/V4, layout parsing and PP-StructureV3 layout smoke test",
+              "layout": "PP-DocLayoutV3/V4, layout parsing and default PP-StructureV3",
           }
           if cases:
               for group in (descriptions if cases == "verify" else cases.split(",")):
@@ -195,6 +195,8 @@ jobs:
               summary += "- Verify all OCR cases before PaddleTest\n"
           if gpu and cases in ("", "verify"):
               summary += f"- PaddleTest — {scopes[selected]}\n"
+          if gpu:
+              summary += "- PP-StructureV3 — default pipeline, once per GPU job\n"
           print(summary)
           for path in paths:
               print(f"  [{classify(path)}] {ascii(path)}")
@@ -435,7 +437,7 @@ jobs:
                 PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$cases"
                 if [[ "$cases" != verify ]]; then exit 0; fi
               fi
-              python tools/prepare_gpu_ci.py ci/ci_run.sh
+              python tools/prepare_gpu_ci.py ci/ci_run.sh --ocr-cases "$cases"
               bash -n ci/ci_run.sh
               bash ci/ci_run.sh
             '
