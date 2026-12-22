@@ -6,7 +6,6 @@ on:
       - develop
     paths-ignore:
       - '**.md'
-      - '**.txt'
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +15,8 @@ concurrency:
 env:
   PADDLEX_IMAGE: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlex/paddlex:paddlex_ce-paddlepaddle3.2.0-gpu-cuda11.8-cudnn8.6-trt8.6
   PADDLETEST_TAR_URL: https://paddle-model-ecology.bj.bcebos.com/paddlex/tmp/CICE/PaddleTest.tar
+  # The selector depends on the TEST_RANGE semantics of this PaddleTest snapshot.
+  PADDLETEST_SHA256: b0a5b9fc7162288f03fc26f214d2ed6ec63b267d2e8df75aca49b461c868339b
   PY_VERSION: "3.10"
   CUDAID2: "0,1"
   # Keep the version used by PaddleTest explicit; ci_run.sh installs it once.
@@ -41,6 +42,7 @@ jobs:
           CHECKOUT_SHA: ${{ github.sha }}
           CHECKOUT_REF: ${{ github.ref }}
         run: |
+          trap 'echo "- Checkout — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           REPO="https://github.com/${{ github.repository }}.git"
           FULL_REPO="${{ github.repository }}"
           REPO_NAME="${FULL_REPO##*/}"
@@ -92,84 +94,106 @@ jobs:
 
       - name: Detect test scope
         id: scope
+        # Keep the selector in the reviewed workflow. Never import PR code on the runner.
+        shell: python3 -I -S {0}
+        working-directory: PaddleX
         run: |
-          cd PaddleX
-          # Compare with the merge commit's base parent (or the previous
-          # commit for workflow_dispatch). Do not turn diff errors into skips.
-          CHANGED=$(git diff --name-only "${CI_BASE_SHA}" HEAD)
-          echo "Changed files:"
-          echo "${CHANGED}"
+          import os
+          import subprocess
+          from collections import Counter
 
-          only_pipeline=$(echo "${CHANGED}" \
-            | grep -v "^paddlex/pipeline" \
-            | grep -v "^paddlex/utils" \
-            | grep -v "^paddlex/paddlex_cli.py" \
-            | grep -v "^docs/" \
-            | grep -v "^api_examples/" \
-            | grep -v "^libs/" \
-            | grep -v "^paddlex/configs/pipelines" \
-            | grep -v "^paddlex/configs/pipeline" \
-            | sed '/^$/d' | wc -l)
-          only_inference=$(echo "${CHANGED}" \
-            | grep -v "^paddlex/inference" \
-            | grep -v "^paddlex/utils" \
-            | grep -v "^paddlex/paddlex_cli.py" \
-            | grep -v "^docs/" \
-            | grep -v "^api_examples/" \
-            | grep -v "^libs/" \
-            | grep -v "^paddlex/configs/pipelines" \
-            | grep -v "^paddlex/pipeline" \
-            | sed '/^$/d' | wc -l)
+          # Splitting renames into delete/add covers both sides. Preserve unusual filenames.
+          diff = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "-z",
+              os.environ["CI_BASE_SHA"], "HEAD", "--",
+          ])
+          paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
 
-          if [ "${only_pipeline}" -eq 0 ]; then
-            TEST_RANGE="pipeline"
-          elif [ "${only_inference}" -eq 0 ]; then
-            TEST_RANGE="inference"
-          else
-            TEST_RANGE=""
-          fi
+          def classify(path):
+              if path.endswith(".md") or path == "mkdocs.yml":
+                  return "docs"
+              if path.startswith("paddlex/configs/pipelines/"):
+                  return "pipeline"
+              # Tests mirror inference subtrees, sometimes without the inference/ prefix.
+              for root in ("paddlex/inference/", "tests/inference/", "tests/"):
+                  if path.startswith(root):
+                      relative = path[len(root):]
+                      break
+              else:
+                  return "other"
 
-          MD_NUM=$(echo "${CHANGED}" | grep 'md$' | sed '/^$/d' | wc -l)
-          WITHOUT_MD_NUM=$(echo "${CHANGED}" | grep -v 'md$' | grep -v 'mkdocs.yml$' | sed '/^$/d' | wc -l)
+              if relative.startswith("pipelines/"):
+                  return "pipeline"
+              if relative.startswith("common/result/converter/"):
+                  return "inference"
+              if relative.startswith((
+                  "common/", "utils/", "models/bindings/", "models/common/", "models/engines/",
+                  "models/hpi/", "models/predictors/", "models/runners/", "models/utils/",
+              )) or relative == "models/test_official_models.py":
+                  return "shared"
+              if relative.startswith(("models/", "genai/", "serving/")):
+                  return "inference"
+              return "other"
 
-          # Skip if commit message contains test=document_fix
-          SKIP=0
-          SKIP_COMMIT=HEAD
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            # The generated merge message does not contain the PR head message.
-            SKIP_COMMIT=HEAD^2
-          fi
-          if git log -1 "${SKIP_COMMIT}" | grep -qw "test=document_fix"; then
-            echo "Detected test=document_fix, will skip tests"
-            SKIP=1
-          fi
+          counts = Counter(map(classify, paths))
+          # PaddleTest scopes are nested. An empty TEST_RANGE selects the full PR suite.
+          scopes = {
+              "pipeline": "configured pipelines",
+              "inference": "official model predictions + configured pipelines",
+              "": "dataset checks + train/evaluate/predict/export + configured pipelines",
+          }
+          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+              selected, reason = "", "manual full regression"
+          elif not paths:
+              selected, reason = "", "empty diff"
+          elif counts["other"]:
+              selected, reason = "", "changes outside the inference scope"
+          elif counts["shared"]:
+              selected, reason = "", "shared inference components"
+          elif counts["inference"]:
+              selected, reason = "inference", "inference code or tests"
+          else:
+              selected, reason = "pipeline", "pipeline code, pipeline tests or documentation"
 
-          echo "TEST_RANGE=${TEST_RANGE}"
-          echo "MD_NUM=${MD_NUM}"
-          echo "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}"
-          echo "SKIP=${SKIP}"
+          md = sum(p.endswith(".md") for p in paths)
+          # PaddleTest exits after link checks when WITHOUT_MD_NUM is zero.
+          non_docs = len(paths) - counts["docs"]
+          if not selected:
+              non_docs = max(1, non_docs)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"TEST_RANGE={selected}", file=output)
+              print(f"MD_NUM={md}", file=output)
+              print(f"WITHOUT_MD_NUM={non_docs}", file=output)
 
-          echo "TEST_RANGE=${TEST_RANGE}" >> "$GITHUB_OUTPUT"
-          echo "MD_NUM=${MD_NUM}" >> "$GITHUB_OUTPUT"
-          echo "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" >> "$GITHUB_OUTPUT"
-          echo "SKIP=${SKIP}" >> "$GITHUB_OUTPUT"
+          breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+          summary = (
+              f"### GPU scope — {selected or 'full'}\n\n"
+              f"- Reason — {reason} ({breakdown or 'no files'})\n"
+              f"- PaddleTest — {scopes[selected]}\n"
+          )
+          print(summary)
+          for path in paths:
+              print(f"  [{classify(path)}] {ascii(path)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+              print(summary, file=output)
 
       - name: Download PaddleTest and copy ci scripts
-        if: steps.scope.outputs.SKIP != '1'
         run: |
+          trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           rm -rf PaddleTest PaddleTest.tar
           wget --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
+          echo "${PADDLETEST_SHA256}  PaddleTest.tar" | sha256sum --check -
           tar -xf PaddleTest.tar && rm -f PaddleTest.tar
           cp -r PaddleTest/models/PaddleX/ci PaddleX/
 
       - name: Run CI unittest
-        if: steps.scope.outputs.SKIP != '1'
         env:
           docker_image: ${{ env.PADDLEX_IMAGE }}
           TEST_RANGE: ${{ steps.scope.outputs.TEST_RANGE }}
           MD_NUM: ${{ steps.scope.outputs.MD_NUM }}
           WITHOUT_MD_NUM: ${{ steps.scope.outputs.WITHOUT_MD_NUM }}
         run: |
+          trap 'echo "- GPU container — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           # Pull proxy from the runner's global git config (set via
           # `git config --global http.proxy ...` on the runner host) and
           # inject it into the container so that `paddlex --install` can
@@ -235,7 +259,3 @@ jobs:
               export MEM_SIZE=32
               bash ci/ci_run.sh
             '
-
-      - name: Skipped (document-only change)
-        if: steps.scope.outputs.SKIP == '1'
-        run: echo "Only document changes detected (test=document_fix), CI skipped."
