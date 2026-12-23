@@ -46,7 +46,7 @@ def split_dataset(root_dir, train_rate, val_rate):
         rename_image_list = os.path.abspath(os.path.join(root_dir, f"{tag}.txt.bak"))
         if os.path.exists(split_image_list):
             with custom_open(split_image_list, "r") as f:
-                lines = f.readlines()
+                lines = [line.strip() for line in f if line.strip()]
             image_files = image_files + lines
             valid_path = True
             if not os.path.exists(rename_image_list):
@@ -75,7 +75,7 @@ def split_dataset(root_dir, train_rate, val_rate):
             m = 0
             for id in range(start, end):
                 m += 1
-                f.write(image_files[id])
+                f.write(image_files[id] + "\n")
         start = end
 
     return root_dir
