@@ -25,6 +25,13 @@ from collections import Counter, deque
 from pathlib import Path
 
 
+COVERAGE_ERRORS = {
+    "ERROR: no training ran": "training",
+    "ERROR: no official predictions ran": "predictions",
+    "ERROR: no pipelines ran": "pipelines",
+}
+
+
 def clean(line):
     line = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", line)
     line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", line)
@@ -134,12 +141,8 @@ class Progress:
         target = self.label == "OCR" and re.fullmatch(r"Running ([\w.-]+)", line)
         if target:
             event = ("OCR", target[1], "predict")
-        if line in ("ERROR: no pipelines ran", "ERROR: no training ran"):
-            event = (
-                "Coverage",
-                "pipelines" if "pipelines" in line else "training",
-                "check",
-            )
+        if line in COVERAGE_ERRORS:
+            event = ("Coverage", COVERAGE_ERRORS[line], "check")
         if event:
             if self.case != event[:2]:
                 # PaddleTest is sequential and stops on exhausted retries.

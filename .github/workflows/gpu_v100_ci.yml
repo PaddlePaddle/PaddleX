@@ -31,6 +31,7 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.sha }}
       suite: ${{ steps.scope.outputs.SUITE }}
+      required_tests: ${{ steps.scope.outputs.REQUIRED_TESTS }}
       gpu: ${{ steps.scope.outputs.GPU }}
       test_range: ${{ steps.scope.outputs.TEST_RANGE }}
       ocr_cases: ${{ steps.scope.outputs.OCR_CASES }}
@@ -55,6 +56,7 @@ jobs:
         shell: python3 -I -S {0}
         run: |
           import os
+          import re
           import subprocess
           from collections import Counter
           from pathlib import Path
@@ -117,20 +119,51 @@ jobs:
 
           # HPS also exercises inference code. Keep all CPU tests for every GPU scope.
           suite, gpu = "all", True
-          # _app.py includes more than PipelineWrapper. Only opt out for a paired
-          # change to its regression test. Missing, deleted or moved tests fall back.
-          wrapper = "paddlex/inference/serving/basic_serving/_app.py"
-          wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
           changes = {p for p in paths if not p.endswith(".md") and p != "mkdocs.yml"}
+
+          # Require source and test changes in the same CPU domain. Only simple
+          # test module names can enter the space-delimited job output.
+          def paired_tests(source_dirs, test_dirs):
+              tests = set()
+              for path in changes:
+                  parent, name = os.path.split(path)
+                  if parent in test_dirs and re.fullmatch(r"test_[A-Za-z0-9_]+[.]py", name):
+                      tests.add(path)
+                  elif parent not in source_dirs or not name.endswith(".py"):
+                      return set()
+              return tests if tests != changes else set()
+
+          def cpu_scope():
+              ci_tests = {
+                  "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
+                  "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
+              }
+              if changes <= ci_tests:
+                  return "all", changes, "CI unit tests only"
+              wrapper = "paddlex/inference/serving/basic_serving/_app.py"
+              wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
+              if wrapper_test in changes and changes <= {wrapper, wrapper_test}:
+                  return "serving", {wrapper_test}, "serving wrapper regression tests"
+
+              schemas = "paddlex/inference/serving/schemas"
+              tests = paired_tests({schemas, schemas + "/shared"}, {"tests/inference/serving"})
+              if tests:
+                  return "all", tests, "serving schemas with regression tests"
+              tests = paired_tests(
+                  {"paddlex/inference/common/result/converter"},
+                  {"tests/common", "tests/inference/common/result/converter"},
+              )
+              if tests:
+                  return "all", tests, "result converters with regression tests"
+
+          required_tests = set()
           if selected and counts["docs"] == len(paths):
               suite, gpu, reason = "docs", False, "documentation only"
-          elif (
-              selected and wrapper_test in changes and changes <= {wrapper, wrapper_test}
-              and Path(wrapper_test).is_file()
-          ):
-              suite, gpu, reason = "serving", False, "wrapper regression tests changed"
-          elif selected and wrapper in changes:
-              reason = "serving change outside the paired wrapper test scope"
+          elif os.environ["GITHUB_EVENT_NAME"] == "pull_request" and changes:
+              cpu = cpu_scope()
+              if cpu and all(Path(p).is_file() and not Path(p).is_symlink() for p in changes):
+                  suite, required_tests, reason = cpu
+                  gpu = False
 
           # Only narrow a nonempty PR scope if *every* code path is mapped.
           # Never forward filenames to the GPU container, only these fixed case IDs.
@@ -170,6 +203,8 @@ jobs:
               cases = "verify"
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              if required_tests:
+                  print("REQUIRED_TESTS=" + " ".join(sorted(required_tests)), file=output)
               print(f"OCR_CASES={cases}", file=output)
               print(f"TEST_RANGE={selected}", file=output)
               print(f"SUITE={suite}", file=output)
@@ -188,6 +223,8 @@ jobs:
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
               "layout": "PP-DocLayoutV3/V4, layout parsing and table recognition",
           }
+          if required_tests:
+              summary += "- Required CPU tests — " + ", ".join(sorted(required_tests)) + "\n"
           if cases:
               for group in (descriptions if cases == "verify" else cases.split(",")):
                   summary += f"- {group} — {descriptions[group]}\n"
@@ -242,6 +279,7 @@ jobs:
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       SUITE: ${{ needs.plan.outputs.suite }}
+      REQUIRED_TESTS: ${{ needs.plan.outputs.required_tests }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -272,7 +310,9 @@ jobs:
 
           report = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "unit.xml"))
           cases = list(report.iter("testcase"))
+          # Also catch missing collection: an empty module has no JUnit row.
           modules = {case.get("file") for case in cases}
+          modules.update(os.environ["REQUIRED_TESTS"].split())
           ran = {case.get("file") for case in cases if case.find("skipped") is None}
           if not ran or modules - ran:
               raise SystemExit(f"No CPU tests ran for {modules - ran or 'this suite'}")
@@ -382,7 +422,7 @@ jobs:
           # reporter blob too, and never import Python from the PR checkout.
           reporter="$RUNNER_TEMP/report_gpu_ci.py"
           git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
-          echo "80e7993e9dd7a57db92b66fd0aa126b45d18fd8380f365934ef71545614e7c65  $reporter" | sha256sum --check -
+          echo "55d97863a60b9737e72fcc43c5e57ec7d905de24bc91cf7d74b61de1bc9a6fc4  $reporter" | sha256sum --check -
 
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.

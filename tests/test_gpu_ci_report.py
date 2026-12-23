@@ -232,3 +232,11 @@ def test_missing_pipelines_does_not_blame_previous_model():
     assert "PASS Model / model" in result
     assert "FAIL Coverage / pipelines" in result
     assert "| Setup |" not in result
+
+
+def test_missing_predictions_reports_coverage_instead_of_setup(capsys):
+    error = "ERROR: no official predictions ran"
+    result = replay([error], 1, "GPU0")
+    assert "FAIL Coverage / predictions" in result
+    out = capsys.readouterr().out
+    assert "::error::" in out and error in out

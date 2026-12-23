@@ -33,6 +33,12 @@ WRAPPER_TEST = "tests/inference/serving/test_app_pipeline_wrapper.py"
 PIPELINE = "paddlex/inference/pipelines/ocr/pipeline.py"
 MODEL = "paddlex/inference/models/image_unwarping/predictor.py"
 TRAIN = "paddlex/modules/image_classification/model_list.py"
+LAYOUT = "paddlex/inference/pipelines/layout_parsing/"
+SCHEMAS = "paddlex/inference/serving/schemas/"
+SCHEMA_TEST = "tests/inference/serving/test_schema_options.py"
+WORD = "paddlex/inference/common/result/converter/word_converter.py"
+WORD_TEST = "tests/common/test_word_formula.py"
+CI_TEST = "tests/test_gpu_ci_scope.py"
 
 
 def write_files(root, files):
@@ -130,6 +136,15 @@ def test_path_selection_matches_checkout(tmp_path, paths):
     "paths, expected",
     [
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "pipeline"),
+        (
+            [
+                "paddlex/inference/pipelines/paddleocr_vl/utils.py",
+                "tests/pipelines/test_vl_utils.py",
+            ],
+            "pipeline",
+        ),
+        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], ""),
+        ([CI_TEST, PIPELINE], ""),
         (["paddlex/configs/pipelines/OCR.yaml"], "pipeline"),
         (["tests/inference/pipelines/test_ocr.py"], "pipeline"),
         (["tests/models/test_image_unwarping.py"], "inference"),
@@ -220,6 +235,134 @@ def test_cpu_selection(tmp_path, paths, suite, gpu):
     assert (result["SUITE"], result["GPU"]) == (suite, gpu)
 
 
+@pytest.mark.parametrize(
+    "paths,required",
+    [
+        ([WRAPPER, WRAPPER_TEST], [WRAPPER_TEST]),
+        ([WORD, WORD_TEST, "README.md"], [WORD_TEST]),
+        (
+            [
+                "paddlex/inference/common/result/converter/latex_converter.py",
+                WORD_TEST,
+                "tests/inference/common/result/converter/test_equations.py",
+            ],
+            [WORD_TEST, "tests/inference/common/result/converter/test_equations.py"],
+        ),
+        (
+            [
+                SCHEMAS + "ocr.py",
+                SCHEMAS + "table_recognition.py",
+                SCHEMA_TEST,
+                "tests/inference/serving/test_ocr.py",
+            ],
+            ["tests/inference/serving/test_ocr.py", SCHEMA_TEST],
+        ),
+        (
+            [SCHEMAS + "pp_structurev3.py", SCHEMAS + "shared/ocr.py", SCHEMA_TEST],
+            [SCHEMA_TEST],
+        ),
+        (
+            [CI_TEST, "tests/test_parallel_gpu_ci.py"],
+            [CI_TEST, "tests/test_parallel_gpu_ci.py"],
+        ),
+    ],
+)
+def test_cpu_exemptions_require_changed_tests(tmp_path, paths, required):
+    result = select_paths(tmp_path, paths)
+    assert result["GPU"] == "false" and not result["OCR_CASES"]
+    assert result["SUITE"] == ("serving" if WRAPPER in paths else "all")
+    assert result["REQUIRED_TESTS"].split() == required
+    assert all(name in (tmp_path / "summary").read_text() for name in required)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        [WORD],
+        [SCHEMAS + "pp_structurev3.py"],
+        [SCHEMAS + "ocr.py", WORD_TEST],
+        [SCHEMAS + "ocr.py", SCHEMA_TEST, WORD, WORD_TEST],
+        [SCHEMAS + "ocr.py", SCHEMA_TEST, "tests/inference/serving/helpers.py"],
+        [SCHEMAS + "future/ocr.py", SCHEMA_TEST],
+        [SCHEMAS + "ocr.py", "tests/inference/serving/test_bad\nGPU=false.py"],
+        [SCHEMAS + "ocr.py", "tests/inference/serving/test_bad name.py"],
+        [SCHEMA_TEST],
+        [WORD_TEST],
+        [WORD, SCHEMA_TEST],
+        [WORD, WORD_TEST, "paddlex/inference/common/result/converter/MML2OMML.XSL"],
+        [WORD, WORD_TEST, "tests/common/nested/test_extra.py"],
+        [SCHEMAS + "shared/ocr.py", SCHEMA_TEST, MODEL],
+        [WORD, WORD_TEST, "tools/check_docs_github_links.py"],
+        [WORD, WORD_TEST, TRAIN],
+        [CI_TEST, "tools/prepare_gpu_ci.py"],
+        [CI_TEST, "tests/test_unknown.py"],
+    ],
+)
+def test_outside_cpu_exemptions_keeps_gpu(tmp_path, paths):
+    result = select_paths(tmp_path, paths)
+    assert result["GPU"] == "true" and "REQUIRED_TESTS" not in result
+
+
+@pytest.mark.parametrize(
+    "current,original",
+    [
+        ([WORD], [WORD_TEST]),
+        ([WORD, WORD_TEST], [WORD_TEST]),
+        ([SCHEMA_TEST], [SCHEMAS + "shared/ocr.py"]),
+        ([], [CI_TEST]),
+    ],
+)
+def test_missing_or_unchanged_files_keep_gpu(tmp_path, current, original):
+    assert run_scope(tmp_path, current, original=original)["GPU"] == "true"
+
+
+def test_symlink_cannot_replace_paired_test(tmp_path):
+    write_files(tmp_path, [WORD])
+    test = tmp_path / WORD_TEST
+    test.parent.mkdir(parents=True)
+    test.symlink_to(tmp_path / WORD)
+    diff = os.fsencode(WORD + "\0" + WORD_TEST + "\0")
+    result = select(tmp_path, "HEAD^", "pull_request", diff=diff)
+    assert result["GPU"] == "true"
+
+
+@pytest.mark.parametrize("paths", [[CI_TEST], [WORD, WORD_TEST]])
+def test_manual_run_with_cpu_changes_keeps_full_regression(tmp_path, paths):
+    result = run_scope(tmp_path, paths, event="workflow_dispatch")
+    assert result["GPU"] == "true" and not result["TEST_RANGE"]
+
+
+@pytest.mark.parametrize(
+    "case,success", [(None, False), ("<skipped/>", False), ("", True)]
+)
+def test_required_test_must_run(tmp_path, case, success):
+    unit = JOBS["unit"]
+    assert unit["env"]["REQUIRED_TESTS"] == "${{ needs.plan.outputs.required_tests }}"
+    assert (
+        JOBS["plan"]["outputs"]["required_tests"]
+        == "${{ steps.scope.outputs.REQUIRED_TESTS }}"
+    )
+    script = (
+        unit["steps"][-1]["run"].split("python - <<'PYTEST'\n")[1].split("\nPYTEST")[0]
+    )
+    other = "tests/common/test_tables.py"
+    report = f'<testsuite><testcase file="{other}"/>'
+    if case is not None:
+        report += f'<testcase file="{WORD_TEST}">{case}</testcase>'
+    (tmp_path / "unit.xml").write_text(report + "</testsuite>")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script],
+        env=dict(
+            os.environ, RUNNER_TEMP=str(tmp_path), REQUIRED_TESTS=f"{other} {WORD_TEST}"
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert (proc.returncode == 0) == success, proc.stderr
+    if not success:
+        assert WORD_TEST in proc.stderr
+
+
 def test_unchanged_wrapper_test_keeps_gpu(tmp_path):
     # Both commits contain the same regression test. Only _app.py changes.
     result = run_scope(tmp_path, [WRAPPER, WRAPPER_TEST], original=[WRAPPER_TEST])
@@ -254,6 +397,18 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
         ),
         (["paddlex/configs/pipelines/doc_preprocessor.yaml"], "doc_preprocessor"),
         (["paddlex/configs/pipelines/PP-StructureV3.yaml"], "layout"),
+        (
+            [LAYOUT + "utils.py", "tests/pipelines/layout_parsing/test_overlap.py"],
+            "layout",
+        ),
+        (
+            [
+                LAYOUT + "pipeline_v2.py",
+                "tests/inference/pipelines/layout_parsing/test_block_crop.py",
+            ],
+            "layout",
+        ),
+        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], ""),
         (["paddlex/inference/pipelines/layout_parsing/utils.py"], "layout"),
         (["paddlex/inference/pipelines/layout_parsing/merge_table.py"], "layout"),
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
