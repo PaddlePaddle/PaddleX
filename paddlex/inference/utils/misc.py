@@ -41,7 +41,7 @@ def is_float16_available(device):
     if device is None:
         device = get_default_device()
     device_type, _ = parse_device(device)
-    return ("npu" in get_device_type() or paddle_amp.is_float16_supported()) and (
+    return ("npu" in get_device_type() or paddle_amp.is_float16_supported()) and device_type in (
         "gpu",
         "npu",
         "xpu",
