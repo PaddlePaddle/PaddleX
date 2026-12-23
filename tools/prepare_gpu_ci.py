@@ -152,15 +152,12 @@ def prepare(driver):
     # Manual dispatch keeps the original distributed regression path.
     scope = os.environ.get("TEST_RANGE", "")
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
-        if scope in ("inference", "pipeline"):
-            print(f"GPU scope: two single-GPU workers ({scope})")
+        if not scope and needs_distributed(os.environ.get("CI_BASE_SHA")):
+            print("GPU scope: distributed training regression")
+        elif scope in ("", "inference", "pipeline"):
+            # The console reporter matches this line exactly. The plan shows the scope.
+            print("GPU scope: two single-GPU workers")
             script = prepare_parallel(script, driver.parent, scope)
-        elif not scope:
-            if needs_distributed(os.environ.get("CI_BASE_SHA")):
-                print("GPU scope: distributed training regression")
-            else:
-                print("GPU scope: two single-GPU workers")
-                script = prepare_parallel(script, driver.parent)
     driver.write_text(script, encoding="utf-8")
 
 

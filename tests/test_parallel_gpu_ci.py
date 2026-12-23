@@ -161,6 +161,17 @@ def test_keep_serial_driver(tmp_path, monkeypatch, pr, scope, devices):
     assert not (tmp_path / "ci/gpu_suite.sh").exists()
 
 
+@pytest.mark.parametrize("scope", ["", "pipeline", "inference"])
+def test_parallel_scope_reaches_console(tmp_path, monkeypatch, capsys, scope):
+    configure(tmp_path, monkeypatch, scope=scope)
+    lines = capsys.readouterr().out.splitlines()
+    reporter = runpy.run_path(str(ROOT / "tools/report_gpu_ci.py"))
+    report = reporter["ContainerReport"]("PaddleTest")
+    for line in lines:
+        report.feed(line)
+    assert capsys.readouterr().out.splitlines() == ["GPU scope: two single-GPU workers"]
+
+
 @pytest.mark.parametrize("scope", ["pipeline", "inference"])
 @pytest.mark.parametrize("source", [None, "modelscope"])
 def test_prediction_workers(tmp_path, monkeypatch, scope, source):
