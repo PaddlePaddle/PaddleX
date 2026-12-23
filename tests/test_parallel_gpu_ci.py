@@ -43,12 +43,21 @@ run_command() {
     if [[ "$FAIL" == "$2" ]]; then exit 17; fi
 }
 train() {
+    model_name=Example
     mode=train
     device_info=$(get_device_list)
     if [[ $TEST_RANGE == inference ]]; then
         offcial_model_predict_cmd=predict
         run_command ${offcial_model_predict_cmd} ${module_name}
         return
+    fi
+    if [[ -f "$BASE_PATH/gpu_expected" ]]; then
+        check_dataset_cmd=dataset
+        run_command ${check_dataset_cmd} ${module_name}
+        for mode in train evaluate predict export; do
+            run_mode_cmd=$mode
+            run_command ${run_mode_cmd} ${module_name}
+        done
     fi
     echo "TRAIN $module_name $CUDA_VISIBLE_DEVICES $device_info $FIRST_ID"
     if [[ "$FAIL" == "$DEVICE_ID" ]]; then exit 17; fi
@@ -85,25 +94,36 @@ done
 """
 
 
-def configure(tmp_path, monkeypatch, pr="5313", scope="", devices="0,1"):
+def configure(
+    tmp_path,
+    monkeypatch,
+    pr="5313",
+    scope="",
+    devices="0,1",
+    paths=("tools/prepare_gpu_ci.py",),
+):
+
     monkeypatch.setenv("AGILE_PULL_ID", pr)
     monkeypatch.setenv("TEST_RANGE", scope)
     monkeypatch.setenv("DEVICE_ID", devices)
     monkeypatch.setitem(
-        ADAPTER["prepare"].__globals__, "needs_distributed", lambda base: False
+        ADAPTER["prepare"].__globals__, "changed_paths", lambda base: paths
     )
     tmp_path = tmp_path / "ci"
     tmp_path.mkdir()
     (tmp_path / "black_list.txt").write_text("Pipeline:PP-StructureV3\n")
     (tmp_path / "pipeline_config.txt").write_text("ocr: PP-StructureV3: demo\n")
+    (tmp_path / "pr_list.txt").write_text(
+        "config_path:paddlex/configs/modules/table_structure_recognition/Example.yaml\n"
+    )
     driver = tmp_path / "ci_run.sh"
     driver.write_text(DRIVER)
     ADAPTER["prepare"](driver)
     return driver
 
 
-def run_workers(tmp_path, monkeypatch, scope, modules, pipelines, fail=""):
-    driver = configure(tmp_path, monkeypatch, scope=scope)
+def run_workers(tmp_path, monkeypatch, scope, modules, pipelines, fail="", **kwargs):
+    driver = configure(tmp_path, monkeypatch, scope=scope, **kwargs)
     (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
     return subprocess.run(
         ["bash", str(driver)],
@@ -289,7 +309,7 @@ def test_distributed_selection(paths, expected, monkeypatch):
         return b"\0".join(os.fsencode(p) for p in paths)
 
     monkeypatch.setattr(subprocess, "check_output", diff)
-    assert ADAPTER["needs_distributed"]("a" * 40) is expected
+    assert ADAPTER["needs_distributed"](ADAPTER["changed_paths"]("a" * 40)) is expected
 
 
 def test_missing_diff_preserves_distributed(monkeypatch):
@@ -298,7 +318,7 @@ def test_missing_diff_preserves_distributed(monkeypatch):
 
     monkeypatch.setattr(subprocess, "check_output", fail)
     for base in (None, "", "b" * 40):
-        assert ADAPTER["needs_distributed"](base)
+        assert ADAPTER["needs_distributed"](ADAPTER["changed_paths"](base))
 
 
 def test_moved_marker_fails(tmp_path):
@@ -348,3 +368,127 @@ def test_explicit_suite_keeps_installer(tmp_path, monkeypatch):
     assert p.returncode == 0, p.stdout
     assert "SUITES --install -y" in p.stdout
     assert "training suites skipped" not in p.stdout
+
+
+TABLE = "table_structure_recognition"
+TABLE_MODEL = f"paddlex/inference/models/{TABLE}/processors.py"
+TABLE_PIPELINE = "paddlex/inference/pipelines/table_recognition/pipeline.py"
+TABLE_TRAIN = "paddlex/modules/table_recognition/trainer.py"
+TABLE_CASES = {"layout_parsing", "table_recognition", "PP-StructureV3"}
+
+
+@pytest.mark.parametrize(
+    "scope,paths,phases",
+    [
+        ("", [TABLE_TRAIN], {"dataset", "train", "evaluate", "predict", "export"}),
+        ("inference", [TABLE_MODEL, f"tests/models/test_{TABLE}_res.py"], {"predict"}),
+        (
+            "pipeline",
+            [TABLE_PIPELINE, "tests/pipelines/table_recognition/test_a.py"],
+            set(),
+        ),
+    ],
+)
+def test_selected_driver(tmp_path, monkeypatch, scope, paths, phases):
+    result = run_workers(
+        tmp_path,
+        monkeypatch,
+        scope,
+        f"other {TABLE}",
+        "OCR layout_parsing table_recognition PP-StructureV3",
+        paths=paths,
+    )
+    assert result.returncode == 0, result.stdout
+    assert "PIPE OCR" not in result.stdout
+    if not scope:
+        assert f"TRAIN {TABLE}  0,1" in result.stdout
+    cases = {"pipeline/" + name for name in TABLE_CASES}
+    cases.update(f"{TABLE}/Example/{phase}" for phase in phases - {"dataset"})
+    if "dataset" in phases:
+        cases.add(f"{TABLE}/dataset")
+    for file in ("gpu_completed", "gpu_expected"):
+        assert sorted((tmp_path / "ci" / file).read_text().splitlines()) == sorted(
+            cases
+        )
+
+
+def test_config_and_module_union():
+    config = "paddlex/configs/modules/text_detection/Example.yaml"
+    modules, pipelines, configs = ADAPTER["select_cases"]([TABLE_TRAIN, config], "")
+    assert modules == {TABLE, "text_detection"}
+    assert pipelines == TABLE_CASES | {"OCR", "seal_recognition"}
+    assert configs == {config}
+    assert ADAPTER["select_cases"](
+        ["paddlex/configs/pipelines/ts_forecast.yaml"], "pipeline"
+    ) == (set(), {"PP-StructureV3", "ts_forecast"}, set())
+
+
+def test_union_of_modules_and_consumers():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        [
+            TABLE_MODEL,
+            "paddlex/inference/models/image_classification/predictor.py",
+            "tests/models/ts_forecasting/test_result.py",
+            "docs/change.md",
+        ],
+        "inference",
+    )
+    assert modules == {TABLE, "image_classification", "ts_forecast"}
+    assert pipelines == TABLE_CASES | {
+        "image_classification",
+        "image_multilabel_classification",
+        "pedestrian_attribute_recognition",
+        "vehicle_attribute_recognition",
+        "formula_recognition",
+        "OCR",
+        "seal_recognition",
+        "ts_forecast",
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "paddlex/inference/models/image_classification/modeling/hgnetv2.py",
+        "paddlex/inference/models/common/ops.py",
+        "paddlex/inference/models/new_module/predictor.py",
+        "tests/models/test_other_module.py",
+        "tools/prepare_gpu_ci.py",
+        "setup.py",
+        "paddlex/repo_apis/base/runner.py",
+        "paddlex/modules/image_classification/launch.py",
+        "paddlex/modules/base/evaluator.py",
+    ],
+)
+def test_mixed_or_shared_paths_do_not_narrow(path):
+    assert ADAPTER["select_cases"]([TABLE_MODEL, path], "inference") is None
+    assert ADAPTER["select_cases"]([TABLE_TRAIN, path], "") is None
+
+
+@pytest.mark.parametrize(
+    "pr,paths",
+    [
+        ("", [TABLE_TRAIN]),
+        ("1", ["paddlex/configs/modules/table_structure_recognition/Unknown.yaml"]),
+        ("1", ["paddlex/modules/ts_forecast/trainer.py"]),
+    ],
+)
+def test_manual_or_missing_catalog_uses_full_driver(tmp_path, monkeypatch, pr, paths):
+    driver = configure(tmp_path, monkeypatch, pr=pr, paths=paths)
+    assert driver.read_text() == DRIVER
+    assert not (driver.parent / "gpu_expected").exists()
+
+
+def test_empty_predictions_or_changed_driver(tmp_path):
+    (tmp_path / "pr_list.txt").write_text(
+        f"config_path:paddlex/configs/modules/{TABLE}/Example.yaml\n"
+    )
+    blocklist = tmp_path / "black_list.txt"
+    selection = ADAPTER["select_cases"]([TABLE_MODEL], "inference")
+    blocklist.write_text("Predict:Example\n")
+    assert ADAPTER["restrict_cases"](DRIVER, tmp_path, "inference", selection) == DRIVER
+    blocklist.write_text("")
+    with pytest.raises(ValueError, match="Unexpected PaddleTest"):
+        ADAPTER["restrict_cases"](
+            DRIVER.replace("check_pipeline", "other"), tmp_path, "inference", selection
+        )

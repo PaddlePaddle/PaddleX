@@ -225,6 +225,12 @@ def test_silent_worker_and_container_errors(exits, capsys):
     assert "PASS Pipeline / OCR" in summary.getvalue()
 
 
+def test_incomplete_selection_does_not_blame_last_pipeline():
+    result = replay([PIPELINE, "+ last_status=0", "ERROR: GPU selection mismatch"], 1)
+    assert "PASS Pipeline / OCR" in result
+    assert "FAIL Coverage / selection" in result
+
+
 def test_missing_pipelines_does_not_blame_previous_model():
     result = replay(
         [MODEL + "train", "+ last_status=0", "ERROR: no pipelines ran"], 1, "GPU1"
@@ -284,3 +290,24 @@ def test_setup_and_model_download_timings(monkeypatch, capsys, skip):
         assert "https://" not in text
     assert summary.getvalue().count("observed BOS model downloads") == 1
     assert "5.0s for 1 observed" in summary.getvalue()
+
+
+def test_selected_cases_are_bounded_and_in_summary(capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in (
+        "GPU modules: table_structure_recognition",
+        "GPU pipelines: PP-StructureV3,table_recognition",
+        "GPU modules: ::error::injected",
+        "GPU pipelines: " + "x" * 500,
+        PIPELINE,
+        "+ last_status=0",
+    ):
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(0, summary)
+    for text in (capsys.readouterr().out, summary.getvalue()):
+        assert (
+            "table_structure_recognition" in text
+            and "PP-StructureV3,table_recognition" in text
+        )
+        assert "injected" not in text and "x" * 500 not in text

@@ -232,6 +232,8 @@ jobs:
               summary += "- Verify OCR cases, then run default PP-StructureV3 in a fresh PaddleTest container\n"
           if gpu and cases in ("", "verify"):
               summary += f"- PaddleTest — {scopes[selected]}\n"
+              if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+                  summary += "- The GPU job lists any module or pipeline subset selected from the downloaded suite.\n"
           if gpu:
               summary += "- PP-StructureV3 — default pipeline, once per GPU job\n"
           print(summary)
@@ -422,7 +424,7 @@ jobs:
           # reporter blob too, and never import Python from the PR checkout.
           reporter="$RUNNER_TEMP/report_gpu_ci.py"
           git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
-          echo "baabaa7dd1e5c1a88361f96aed7698f2a5c1d8607b3fd88945196d6c3dfa833b  $reporter" | sha256sum --check -
+          echo "9fded020cc8f72c23464d447925439c7206577265f1569449e42f5fcec532fcf  $reporter" | sha256sum --check -
 
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.
@@ -495,6 +497,11 @@ jobs:
                 python tools/prepare_gpu_ci.py ci/ci_run.sh
                 bash -n ci/ci_run.sh
                 bash ci/ci_run.sh
+                # A skipped model or pipeline cannot silently satisfy a selected run.
+                if [[ -f ci/gpu_expected ]]; then
+                  LC_ALL=C sort ci/gpu_completed > ci/gpu_actual
+                  diff -u ci/gpu_expected ci/gpu_actual || { echo "ERROR: GPU selection mismatch"; exit 1; }
+                fi
               '
           done
 
