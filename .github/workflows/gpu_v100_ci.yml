@@ -31,6 +31,7 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.sha }}
       suite: ${{ steps.scope.outputs.SUITE }}
+      required_tests: ${{ steps.scope.outputs.REQUIRED_TESTS }}
       gpu: ${{ steps.scope.outputs.GPU }}
       test_range: ${{ steps.scope.outputs.TEST_RANGE }}
       ocr_cases: ${{ steps.scope.outputs.OCR_CASES }}
@@ -66,7 +67,24 @@ jobs:
           ])
           paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
 
+          # These regression tests live outside their corresponding inference subtrees.
+          layout_tests = {
+              "tests/test_layout_parsing_block_crop.py", "tests/test_layout_overlap.py",
+              "tests/pipelines/test_layout_unclip.py", "tests/pipelines/test_merge_table.py",
+          }
+          word_test = "tests/common/test_word_table_detection.py"
+          ci_tests = {
+              "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
+              "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
+          }
+
           def classify(path):
+              if path in ci_tests:
+                  return "ci_test"
+              if path in layout_tests or path == "tests/test_paddleocr_vl_table_html.py":
+                  return "pipeline"
+              if path == word_test:
+                  return "inference"
               if path.endswith(".md") or path in {
                   "mkdocs.yml", "tools/check_docs_github_links.py", "tools/resolve_doc_github_refs.py",
                   "tests/test_docs_github_links.py",
@@ -106,7 +124,7 @@ jobs:
               selected, reason = "", "manual full regression"
           elif not paths:
               selected, reason = "", "empty diff"
-          elif counts["other"]:
+          elif counts["other"] or counts["ci_test"]:
               selected, reason = "", "changes outside the inference scope"
           elif counts["shared"]:
               selected, reason = "", "shared inference components"
@@ -117,20 +135,45 @@ jobs:
 
           # HPS also exercises inference code. Keep all CPU tests for every GPU scope.
           suite, gpu = "all", True
-          # _app.py includes more than PipelineWrapper. Only opt out for a paired
-          # change to its regression test. Missing, deleted or moved tests fall back.
+          # A CPU exemption requires its regression test in this diff. Do not
+          # infer coverage from a pre-existing, moved or deleted test file.
           wrapper = "paddlex/inference/serving/basic_serving/_app.py"
           wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
+          layout_test = "tests/inference/serving/test_layout_class_options.py"
+          layout_schemas = {
+              f"paddlex/inference/serving/schemas/{name}.py" for name in (
+                  "formula_recognition", "layout_parsing", "paddleocr_vl", "pp_chatocrv3_doc",
+                  "pp_chatocrv4_doc", "pp_doctranslation", "pp_structurev3", "seal_recognition",
+                  "shared/layout",
+              )
+          }
+          word = "paddlex/inference/common/result/converter/word_converter.py"
           changes = {p for p in paths if not p.endswith(".md") and p != "mkdocs.yml"}
+
+          def covered_by(allowed):
+              return changes <= allowed and all(
+                  Path(p).is_file() and not Path(p).is_symlink() for p in changes
+              )
+
+          required_tests = set()
           if selected and counts["docs"] == len(paths):
               suite, gpu, reason = "docs", False, "documentation only"
           elif (
-              selected and wrapper_test in changes and changes <= {wrapper, wrapper_test}
-              and Path(wrapper_test).is_file()
+              os.environ["GITHUB_EVENT_NAME"] == "pull_request" and changes
+              and covered_by(ci_tests)
           ):
-              suite, gpu, reason = "serving", False, "wrapper regression tests changed"
-          elif selected and wrapper in changes:
-              reason = "serving change outside the paired wrapper test scope"
+              required_tests = changes
+              gpu, reason = False, "CI unit tests only"
+          elif selected:
+              for test, sources, cpu, label in (
+                  (wrapper_test, {wrapper}, "serving", "serving wrapper"),
+                  (layout_test, layout_schemas, "all", "layout request schemas"),
+                  (word_test, {word}, "all", "Word table conversion"),
+              ):
+                  if test in changes and covered_by(sources | {test}):
+                      required_tests = {test}
+                      suite, gpu, reason = cpu, False, f"{label} with regression tests"
+                      break
 
           # Only narrow a nonempty PR scope if *every* code path is mapped.
           # Never forward filenames to the GPU container, only these fixed case IDs.
@@ -139,10 +182,9 @@ jobs:
                   return "ocr"
               if path in {"paddlex/configs/pipelines/doc_preprocessor.yaml", "tests/models/test_image_unwarping.py"}:
                   return "doc_preprocessor"
-              if path in {
+              if path in layout_tests or path in {
                   "paddlex/configs/pipelines/layout_parsing.yaml", "paddlex/configs/pipelines/PP-StructureV3.yaml",
                   "tests/models/test_layout_analysis_v4.py", "tests/models/test_layout_analysis_postprocess.py",
-                  "tests/pipelines/test_layout_unclip.py", "tests/pipelines/test_merge_table.py",
               }:
                   return "layout"
               if not path.endswith(".py"):
@@ -170,6 +212,8 @@ jobs:
               cases = "verify"
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              if required_tests:
+                  print("REQUIRED_TESTS=" + " ".join(sorted(required_tests)), file=output)
               print(f"OCR_CASES={cases}", file=output)
               print(f"TEST_RANGE={selected}", file=output)
               print(f"SUITE={suite}", file=output)
@@ -188,6 +232,8 @@ jobs:
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
               "layout": "PP-DocLayoutV3/V4, layout parsing and table recognition",
           }
+          if required_tests:
+              summary += "- Required CPU tests — " + ", ".join(sorted(required_tests)) + "\n"
           if cases:
               for group in (descriptions if cases == "verify" else cases.split(",")):
                   summary += f"- {group} — {descriptions[group]}\n"
@@ -242,6 +288,7 @@ jobs:
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       SUITE: ${{ needs.plan.outputs.suite }}
+      REQUIRED_TESTS: ${{ needs.plan.outputs.required_tests }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -272,7 +319,9 @@ jobs:
 
           report = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "unit.xml"))
           cases = list(report.iter("testcase"))
+          # Also catch missing collection: an empty module has no JUnit row.
           modules = {case.get("file") for case in cases}
+          modules.update(os.environ["REQUIRED_TESTS"].split())
           ran = {case.get("file") for case in cases if case.find("skipped") is None}
           if not ran or modules - ran:
               raise SystemExit(f"No CPU tests ran for {modules - ran or 'this suite'}")
@@ -382,7 +431,7 @@ jobs:
           # reporter blob too, and never import Python from the PR checkout.
           reporter="$RUNNER_TEMP/report_gpu_ci.py"
           git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
-          echo "80e7993e9dd7a57db92b66fd0aa126b45d18fd8380f365934ef71545614e7c65  $reporter" | sha256sum --check -
+          echo "55d97863a60b9737e72fcc43c5e57ec7d905de24bc91cf7d74b61de1bc9a6fc4  $reporter" | sha256sum --check -
 
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.
