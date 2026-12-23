@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Exercise the actual CI scope step with a temporary Git checkout."""
+"""Exercise the workflow selector with path lists and real Git checkouts."""
 
 import hashlib
 import os
@@ -27,6 +27,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/gpu_v100_ci.yml"
 JOBS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+SCOPE = next(step["run"] for step in JOBS["plan"]["steps"] if step.get("id") == "scope")
 WRAPPER = "paddlex/inference/serving/basic_serving/_app.py"
 WRAPPER_TEST = "tests/inference/serving/test_app_pipeline_wrapper.py"
 PIPELINE = "paddlex/inference/pipelines/ocr/pipeline.py"
@@ -34,15 +35,21 @@ MODEL = "paddlex/inference/models/image_unwarping/predictor.py"
 TRAIN = "paddlex/modules/image_classification/model_list.py"
 
 
+def write_files(root, files):
+    for name in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("example", encoding="utf-8")
+
+
 def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^"):
+    """Keep real Git and isolated Python for integration and diff edge cases."""
+
     def git(*args):
         subprocess.run(["git", *args], cwd=tmp_path, check=True)
 
     def commit(files):
-        for name in files:
-            path = tmp_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("example", encoding="utf-8")
+        write_files(tmp_path, files)
         git("add", "-A")
         git("commit", "-qm", "test=document_fix", "--allow-empty")
 
@@ -55,23 +62,35 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
         (tmp_path / name).unlink()
     commit(paths)
 
-    steps = JOBS["plan"]["steps"]
-    step = next(s for s in steps if s.get("id") == "scope")
-    script = tmp_path / "scope.py"
-    script.write_text(step["run"], encoding="utf-8")
-    output, summary = tmp_path / "output", tmp_path / "summary"
-    subprocess.run(
-        [sys.executable, "-I", "-S", str(script)],
-        cwd=tmp_path,
-        env=dict(
-            os.environ,
-            CI_BASE_SHA=base,
-            GITHUB_EVENT_NAME=event,
-            GITHUB_OUTPUT=str(output),
-            GITHUB_STEP_SUMMARY=str(summary),
-        ),
-        check=True,
-    )
+    return select(tmp_path, base, event)
+
+
+def select(root, base, event, *, diff=None):
+    script = root / "scope.py"
+    script.write_text(SCOPE, encoding="utf-8")
+    output, summary = root / "output", root / "summary"
+    env = {
+        "CI_BASE_SHA": base,
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    if diff is None:
+        subprocess.run(
+            [sys.executable, "-I", "-S", str(script)],
+            cwd=root,
+            env={**os.environ, **env},
+            check=True,
+        )
+    else:
+        # Only substitute the file list. Run the same workflow code, including
+        # real file-existence checks and both GitHub output files.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.chdir(root)
+            for name, value in env.items():
+                patch.setenv(name, value)
+            patch.setattr(subprocess, "check_output", lambda args: diff)
+            runpy.run_path(str(script), run_name="__main__")
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
     expected = (
         (values["TEST_RANGE"] or "full") if values["GPU"] == "true" else "skipped"
@@ -80,6 +99,31 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
         expected = f"targeted ({values['OCR_CASES']})"
     assert f"GPU — {expected}" in summary.read_text()
     return values
+
+
+def select_paths(tmp_path, paths):
+    write_files(tmp_path, paths)
+    diff = b"".join(os.fsencode(p) + b"\0" for p in sorted(paths))
+    return select(tmp_path, "HEAD^", "pull_request", diff=diff)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["docs/guide.md"],
+        [WRAPPER, WRAPPER_TEST],
+        [PIPELINE, MODEL],
+        ["paddlex/inference/serving/name_mappings.py"],
+        [TRAIN],
+        [],
+    ],
+)
+def test_path_selection_matches_checkout(tmp_path, paths):
+    checkout, listed = tmp_path / "checkout", tmp_path / "listed"
+    checkout.mkdir()
+    listed.mkdir()
+    assert select_paths(listed, paths) == run_scope(checkout, paths)
+    assert (listed / "summary").read_bytes() == (checkout / "summary").read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -118,7 +162,7 @@ def run_scope(tmp_path, paths, *, original=(), event="pull_request", base="HEAD^
     ],
 )
 def test_scope(tmp_path, paths, expected):
-    assert run_scope(tmp_path, paths)["TEST_RANGE"] == expected
+    assert select_paths(tmp_path, paths)["TEST_RANGE"] == expected
 
 
 def test_rename_keeps_old_scope(tmp_path):
@@ -172,7 +216,7 @@ def test_bad_base_fails(tmp_path):
     ],
 )
 def test_cpu_selection(tmp_path, paths, suite, gpu):
-    result = run_scope(tmp_path, paths)
+    result = select_paths(tmp_path, paths)
     assert (result["SUITE"], result["GPU"]) == (suite, gpu)
 
 
@@ -239,7 +283,7 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
     ],
 )
 def test_targeted_selection(tmp_path, paths, groups):
-    result = run_scope(tmp_path, paths)
+    result = select_paths(tmp_path, paths)
     assert result["OCR_CASES"] == groups
     assert result["GPU"] == "true" and result["SUITE"] == "all"
 
