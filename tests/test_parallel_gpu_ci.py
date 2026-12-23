@@ -53,7 +53,20 @@ train() {
     echo "TRAIN $module_name $CUDA_VISIBLE_DEVICES $device_info $FIRST_ID"
     if [[ "$FAIL" == "$DEVICE_ID" ]]; then exit 17; fi
 }
-echo INSTALL
+pip() { echo "INSTALL $*"; [[ $SETUP_FAIL != base ]]; }
+paddlex() { echo "SUITES $*"; }
+python() { echo "CHECK $*"; [[ $SETUP_FAIL != env ]]; }
+PYTHON_PATH=python
+MODE=$1
+install_pdx_cmd='pip install -e ".[base]"'
+eval $install_pdx_cmd || exit 11
+install_deps_cmd="paddlex --install -y"
+if [[ $TEST_RANGE != "pipeline" || -z $CI_DEBUG ]];then
+    eval ${install_deps_cmd}
+fi
+pip freeze > all_packages.txt
+cmd="${PYTHON_PATH} ${BASE_PATH}/tools.py --check_env"
+eval $cmd || exit 12
 IFS=$' '
 black_list_file=black_list.txt
 echo "SOURCE ${PADDLE_PDX_MODEL_SOURCE:-unset}"
@@ -115,6 +128,7 @@ def test_workers(tmp_path, monkeypatch, fail):
     )
     assert p.returncode == (17 if fail else 0), p.stdout
     assert p.stdout.count("INSTALL") == 1
+    assert p.stdout.count("SUITES --install -y") == 1
     if not fail:
         assert p.stdout.count("|SOURCE unset") == 2
         assert sorted(
@@ -186,6 +200,10 @@ def test_prediction_workers(tmp_path, monkeypatch, scope, source):
     assert p.returncode == 0, p.stdout
     assert p.stdout.count("INSTALL") == 1
     assert p.stdout.count(f"|SOURCE {source or 'bos'}") == 2
+    assert "INSTALL install -e .[base]" in p.stdout
+    assert "SUITES" not in p.stdout
+    assert p.stdout.count("GPU setup: training suites skipped") == 1
+    assert p.stdout.count("tools.py --check_env") == 1
     assert "|TRAIN " not in p.stdout
     expected = [f"GPU1|PIPE {case} 1 0" for case in others.split()]
     lane = 0 if scope == "pipeline" else 1
@@ -217,6 +235,24 @@ def test_prediction_worker_failure(
 ):
     p = run_workers(tmp_path, monkeypatch, scope, modules, pipelines, fail)
     assert p.returncode == status, p.stdout
+
+
+@pytest.mark.parametrize("fail,status", [("base", 11), ("env", 12)])
+def test_prediction_setup_failure(tmp_path, monkeypatch, fail, status):
+    monkeypatch.setenv("SETUP_FAIL", fail)
+    p = run_workers(tmp_path, monkeypatch, "inference", "det", "OCR")
+    assert p.returncode == status
+    assert "GPU0|" not in p.stdout and "GPU1|" not in p.stdout
+
+
+@pytest.mark.parametrize(
+    "marker", ["[base]", "eval ${install_deps_cmd}", "--check_env", "pip freeze"]
+)
+def test_prediction_setup_drift(tmp_path, marker):
+    with pytest.raises(ValueError, match="prediction setup"):
+        ADAPTER["prepare_parallel"](
+            DRIVER.replace(marker, "changed"), tmp_path, "pipeline"
+        )
 
 
 def test_reject_prediction_driver_drift(tmp_path):
@@ -296,3 +332,19 @@ echo "slow worker finished"
     assert "slow worker finished" not in p.stdout
     for i in ("0", "1"):
         assert f"home-{i}/.cache/paddle" in p.stdout
+
+
+def test_explicit_suite_keeps_installer(tmp_path, monkeypatch):
+    driver = configure(tmp_path, monkeypatch, scope="pipeline")
+    (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+    p = subprocess.run(
+        ["bash", str(driver), "PaddleX"],
+        cwd=tmp_path,
+        env=dict(os.environ, PIPELINES="OCR other"),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert p.returncode == 0, p.stdout
+    assert "SUITES --install -y" in p.stdout
+    assert "training suites skipped" not in p.stdout
