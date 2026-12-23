@@ -326,7 +326,7 @@ jobs:
           # PR refs point to GitHub's merge commit; depth 2 includes both parents.
           for attempt in 1 2 3; do
             if timeout 10m git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
-              fetch --progress --no-tags --depth=2 origin "${CHECKOUT_REF}"; then
+              fetch --quiet --no-tags --depth=2 origin "${CHECKOUT_REF}"; then
               break
             fi
             if [ "${attempt}" -eq 3 ]; then
@@ -353,7 +353,7 @@ jobs:
         run: |
           trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           rm -rf PaddleTest PaddleTest.tar
-          wget --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
+          wget -nv --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
           tar -xf PaddleTest.tar && rm -f PaddleTest.tar
           cp -r PaddleTest/models/PaddleX/ci PaddleX/
 
@@ -377,12 +377,20 @@ jobs:
           docker_name="PaddleX_gha_${{ github.run_id }}_${{ github.run_attempt }}"
           docker rm -f "${docker_name}" 2>/dev/null || true
 
+          # The runner allows only reviewed workflow digests. Pin the exact
+          # reporter blob too, and never import Python from the PR checkout.
+          reporter="$RUNNER_TEMP/report_gpu_ci.py"
+          git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
+          echo "693afceae045e0cbe0f5518fa7eb249456af8cd18f700bd11009a90a07bbf54b  $reporter" | sha256sum --check -
+
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.
           suites=("$OCR_CASES")
           if [[ "$OCR_CASES" == verify ]]; then suites+=(""); fi
           for OCR_CASES in "${suites[@]}"; do
-            docker run --rm \
+            # Expand the inner script only in the isolated container.
+            # shellcheck disable=SC2016
+            python3 -I -S "$reporter" run --rm \
               --gpus all \
               --name "${docker_name}" \
               --shm-size=128g \
@@ -448,6 +456,17 @@ jobs:
                 bash ci/ci_run.sh
               '
           done
+
+      - name: Save GPU diagnostics
+        if: always() && !cancelled()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: gpu-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-*.log
+          if-no-files-found: warn
+          retention-days: 7
 
   required:
     name: CI_GPU
