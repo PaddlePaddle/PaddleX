@@ -173,3 +173,62 @@ def test_interleaved_workers(capsys):
     assert "Pipeline / OCR" in failure and "missing input" in failure
     assert "PASS Model / model" in success and "missing input" not in success
     assert "[GPU0] Running Model" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("length", [0, 65531, 65536, 145000])
+def test_worker_progress_preserves_prefix(length):
+    data = io.BytesIO(
+        b"GPU0|10%\r" + b"x" * length + b"\rRuntimeError: bad model\r\n"
+        b"GPU1|replace_empty_cell_token : False\rcls_token=CLS\r\n"
+        b"GPU1|access_token=private\nGPU0 exit 1\nGPU1 exit 0\n"
+    )
+    records = list(REPORT["records"](data))
+    assert records[0] == "GPU0|10%"
+    assert all(
+        x.startswith(("GPU0|", "GPU1|", "GPU0 exit", "GPU1 exit")) for x in records
+    )
+    assert "GPU1|replace_empty_cell_token : False" in records
+    assert "GPU1|cls_token=CLS" in records
+    assert "GPU1|access_token=[redacted]" in records
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in records:
+        report.feed(line)
+    assert report.gpus["GPU0"].first_error == "RuntimeError: bad model"
+    assert not report.gpus["GPU1"].first_error
+    assert not report.setup.tail
+
+
+@pytest.mark.parametrize(
+    "exits",
+    [
+        ["GPU0 exit 0", "GPU1 exit 1"],
+        ["GPU0 exit 0", "GPU1 exit 0"],
+        ["GPU0 exit 0"],
+    ],
+)
+def test_silent_worker_and_container_errors(exits, capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in [
+        "GPU0|" + PIPELINE,
+        "GPU0|+ last_status=0",
+        *exits,
+        "docker error while closing",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    out = capsys.readouterr().out
+    assert "::error::" in out
+    assert "docker error while closing" in out
+    if "GPU1 exit 1" in exits:
+        assert "GPU1 · exit 1" in summary.getvalue()
+    assert "PASS Pipeline / OCR" in summary.getvalue()
+
+
+def test_missing_pipelines_does_not_blame_previous_model():
+    result = replay(
+        [MODEL + "train", "+ last_status=0", "ERROR: no pipelines ran"], 1, "GPU1"
+    )
+    assert "PASS Model / model" in result
+    assert "FAIL Coverage / pipelines" in result
+    assert "| Setup |" not in result

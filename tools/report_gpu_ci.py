@@ -15,6 +15,7 @@
 
 """Report GPU progress from the isolated container. Only Docker decides test status."""
 
+import io
 import os
 import re
 import subprocess
@@ -30,11 +31,30 @@ def clean(line):
     line = re.sub(r"(https?://)[^/\s]+@", r"\1***@", line)
     line = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?***", line)
     line = re.sub(r"\b(?:gh[pousr]_[\w-]+|github_pat_[\w-]+)", "***", line)
-    if re.search(
-        r"""(?i)(authorization|password|token|secret|api[_-]?key)["']?\s*[:=]""", line
-    ):
-        return "[redacted]"
-    return line
+    # Do not confuse model settings (e.g. replace_empty_cell_token) with
+    # credentials. Keep exception and configuration names for diagnosis.
+    return re.sub(
+        r"""(?i)(\b(?:authorization|token)|(?:password|secret|api[_-]?key|(?:hf|access|auth|github|private|refresh|bearer|security)[_-]token))(["']?\s*[:=]\s*).*""",
+        r"\1\2[redacted]",
+        line,
+    )
+
+
+def records(raw):
+    """Separate LF-framed workers before interpreting progress or masking secrets."""
+    with io.TextIOWrapper(
+        raw, encoding="utf-8", errors="replace", newline="\n"
+    ) as stream:
+        prefix = None
+        for part in iter(lambda: stream.readline(65536), ""):
+            if prefix is None:
+                prefix = part[:5] if part.startswith(("GPU0|", "GPU1|")) else ""
+                part = part[len(prefix) :]
+            for segment in part.rstrip("\n").split("\r"):
+                if segment:
+                    yield prefix + clean(segment)
+            if part.endswith("\n"):
+                prefix = None
 
 
 def command(line):
@@ -67,6 +87,12 @@ def command(line):
         return "Model", check[2], check[1]
 
 
+def print_tail(tail, error):
+    # Do not interpret arbitrary container output as runner commands.
+    for line in ([error] if error and error not in tail else []) + list(tail):
+        print("  | " + line.replace("::", ": :").replace("##[", "# #["))
+
+
 class Progress:
     def __init__(self, label):
         self.label = label
@@ -86,6 +112,8 @@ class Progress:
     def finish_case(self, status):
         kind, name = self.case
         elapsed = (self.end or time.monotonic()) - self.since
+        if self.prefix and kind == "Setup" and status == "PASS":
+            return
         self.durations[kind] += elapsed
         self.counts[kind, status] += 1
         attempts = f" · {self.failures} failed attempts" if self.failures else ""
@@ -106,6 +134,12 @@ class Progress:
         target = self.label == "OCR" and re.fullmatch(r"Running ([\w.-]+)", line)
         if target:
             event = ("OCR", target[1], "predict")
+        if line in ("ERROR: no pipelines ran", "ERROR: no training ran"):
+            event = (
+                "Coverage",
+                "pipelines" if "pipelines" in line else "training",
+                "check",
+            )
         if event:
             if self.case != event[:2]:
                 # PaddleTest is sequential and stops on exhausted retries.
@@ -152,12 +186,8 @@ class Progress:
             if error:
                 print(f"    {error}\n", file=summary)
             print(f"::error::{self.label} exited with {status} during {failed}")
-            # Do not interpret arbitrary container output as runner commands.
-            for line in ([error] if error and error not in self.tail else []) + list(
-                self.tail
-            ):
-                print("  | " + line.replace("::", ": :").replace("##[", "# #["))
-        if len(self.durations) == 1:
+            print_tail(self.tail, error)
+        if not (self.durations.keys() - {"Setup"}):
             print("No test cases recognized. Check the diagnostic log.\n", file=summary)
             print("::warning::No GPU test cases recognized. Check the diagnostic log.")
         print(
@@ -194,11 +224,18 @@ class ContainerReport:
             self.gpus[key].feed(line[5:])
             return
         end = re.fullmatch(r"(GPU[01]) exit ([0-9]{1,3})", line)
-        if end and end[1] in self.gpus:
+        if end:
+            if end[1] not in self.gpus:
+                self.gpus[end[1]] = Progress(end[1])
             self.exits[end[1]] = int(end[2])
             self.gpus[end[1]].end = time.monotonic()
             print(line, flush=True)
             return
+        if line in (
+            "GPU scope: distributed training regression",
+            "GPU scope: two single-GPU workers",
+        ):
+            print(line, flush=True)
         self.setup.feed(line)
 
     def finish(self, status, summary):
@@ -210,10 +247,22 @@ class ContainerReport:
             f"### PaddleTest · exit {status} · shared setup {setup:.0f}s\n",
             file=summary,
         )
-        if set(self.exits) != {"GPU0", "GPU1"}:
-            print("::warning::Missing GPU worker status. Check the diagnostic log.")
-        for key in sorted(self.gpus, key=lambda k: not self.exits.get(k, status)):
-            self.gpus[key].finish(self.exits.get(key, status), summary)
+        missing = {"GPU0", "GPU1"} - self.exits.keys()
+        if missing:
+            print(f"::warning::No exit status for {', '.join(sorted(missing))}.")
+        silent_failure = any(
+            code and not self.gpus[key].tail for key, code in self.exits.items()
+        )
+        if status and (missing or silent_failure or not any(self.exits.values())):
+            print("**Container failed** — see the runner output.\n", file=summary)
+            print(f"::error::PaddleTest container exited with {status}")
+            print_tail(self.setup.tail, self.setup.first_error)
+        for key in sorted(self.gpus, key=lambda k: not self.exits.get(k)):
+            if key in missing:
+                print(f"### {key} · incomplete\n", file=summary)
+                print_tail(self.gpus[key].tail, self.gpus[key].first_error)
+            else:
+                self.gpus[key].finish(self.exits[key], summary)
 
 
 def main(args):
@@ -225,12 +274,9 @@ def main(args):
         ["docker", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        encoding="utf-8",
-        errors="replace",
     ) as proc:
         size = 0
-        for raw in iter(lambda: proc.stdout.readline(65536), ""):
-            line = clean(raw.rstrip("\r\n"))
+        for line in records(proc.stdout):
             if size < 128 * 1024 * 1024:
                 print(line, file=log)
                 size += len(line.encode()) + 1

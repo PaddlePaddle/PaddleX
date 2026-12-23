@@ -31,9 +31,13 @@ run_suite() (
     FIRST_ID=0
     LOCAL_RUN_WO_PIPLINE=$((1 - $1))
     MODULE_OUTPUT_PATH="$BASE_PATH/outputs/gpu$1"
+    # Framework-specific downloaders also write directly under HOME.
+    export HOME="$BASE_PATH/home-$1"
+    export XDG_CACHE_HOME="$HOME/.cache"
+    export PADDLE_HOME="$XDG_CACHE_HOME/paddle"
     export PADDLE_PDX_CACHE_HOME="$BASE_PATH/cache-$1"
     export TMPDIR="$BASE_PATH/tmp-$1"
-    mkdir -p "$MODULE_OUTPUT_PATH" "$TMPDIR" || exit 1
+    mkdir -p "$MODULE_OUTPUT_PATH" "$TMPDIR" "$XDG_CACHE_HOME" || exit 1
     train_count=0
     pipeline_count=0
     set -x
@@ -41,6 +45,8 @@ run_suite() (
 )
 
 worker() {
+    # Keep both sides of the pipe in this worker’s process group.
+    set +m
     local status
     run_suite "$1" 2>&1 | while IFS= read -r line || [[ -n $line ]]; do
         printf 'GPU%s|%s\n' "$1" "$line"
@@ -52,13 +58,30 @@ worker() {
     return "$status"
 }
 
+# Each worker owns a process group, including the log forwarder. Stop the
+# sibling if one worker exhausts its retries. Keep the first failure code.
+set -m
 worker 0 &
 first=$!
 worker 1 &
 second=$!
-wait "$first"
-a=$?
-wait "$second"
-b=$?
-if (( a != 0 )); then exit "$a"; fi
-exit "$b"
+while kill -0 "$first" 2>/dev/null && kill -0 "$second" 2>/dev/null; do
+    sleep 1
+done
+if kill -0 "$first" 2>/dev/null; then
+    finished=$second
+    other=$first
+else
+    finished=$first
+    other=$second
+fi
+wait "$finished"
+status=$?
+if (( status != 0 )); then
+    if kill -0 "$other" 2>/dev/null; then
+        kill -TERM -- "-$other" 2>/dev/null || true
+    fi
+    exit "$status"
+fi
+wait "$other"
+exit $?

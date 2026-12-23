@@ -16,6 +16,7 @@
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -64,16 +65,17 @@ def prepare_parallel(script, ci):
     module = 'module_name=$(func_parser_value "${lines[line_num]}")'
     train = "device_info=$(get_device_list)"
     pipeline = 'check_pipeline $pipeline_name "" "" $input'
-    for marker in (
-        boundary,
-        module,
-        train,
-        pipeline,
-        "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
-    ):
-        if script.count(marker) != 1:
-            raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
+    if script.count(boundary) != 1:
+        raise ValueError("Unexpected PaddleTest driver layout: setup boundary")
     setup, suite = script.split(boundary)
+    early_exit = "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then"
+    for section, markers in (
+        (setup, (train,)),
+        (suite, (module, pipeline, early_exit)),
+    ):
+        for marker in markers:
+            if section.count(marker) != 1 or script.count(marker) != 1:
+                raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
     # Leave batch sizes, dataset sizes, epochs, blacklists and all model checks
     # unchanged. Each module (including the dataset it rewrites) has one owner.
     setup = setup.replace(
@@ -86,12 +88,45 @@ def prepare_parallel(script, ci):
     suite = suite.replace(pipeline, pipeline + "\n    ((pipeline_count+=1))")
     # The upstream early exit for model-only runs must validate its work too.
     suite = suite.replace(
-        "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
-        "(( train_count > 0 )) || exit 1\nif [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
+        early_exit,
+        '(( train_count > 0 )) || { echo "ERROR: no training ran"; exit 1; }\nif [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then',
     )
-    suite += "\n(( pipeline_count > 0 )) || exit 1\n"
+    suite += (
+        '\n(( pipeline_count > 0 )) || { echo "ERROR: no pipelines ran"; exit 1; }\n'
+    )
     (ci / "gpu_suite.sh").write_text(suite, encoding="utf-8")
-    return setup + "source tools/parallel_gpu_ci.sh\n"
+    return setup + 'source "$BASE_PATH/../tools/parallel_gpu_ci.sh"\n'
+
+
+def needs_distributed(base):
+    # Check the merge commit against its first parent, including both paths
+    # of renames. Retain distributed coverage if the comparison is unavailable.
+    if not base or not re.fullmatch(r"[a-f0-9]{40}", base):
+        return True
+    try:
+        diff = subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"]
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return True
+    paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
+    return not paths or any(
+        path.startswith(
+            (
+                "paddlex/repo_apis/",
+                "paddlex/modules/",
+                "paddlex/configs/modules/",
+                "tests/repo_apis/",
+                "tests/modules/",
+            )
+        )
+        or path in {"main.py", "paddlex/engine.py", "paddlex/utils/device.py"}
+        or (
+            path.endswith(".py")
+            and any(word in path for word in ("distributed", "launch"))
+        )
+        for path in paths
+    )
 
 
 def prepare(driver):
@@ -103,7 +138,11 @@ def prepare(driver):
         and not os.environ.get("TEST_RANGE")
         and os.environ.get("DEVICE_ID") == "0,1"
     ):
-        script = prepare_parallel(script, driver.parent)
+        if needs_distributed(os.environ.get("CI_BASE_SHA")):
+            print("GPU scope: distributed training regression")
+        else:
+            print("GPU scope: two single-GPU workers")
+            script = prepare_parallel(script, driver.parent)
     driver.write_text(script, encoding="utf-8")
 
 

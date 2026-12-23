@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = runpy.run_path(str(ROOT / "tools/prepare_gpu_ci.py"))
 
 DRIVER = r"""
-BASE_PATH=$PWD
+BASE_PATH=$PWD/ci
 get_device_list() { echo "$DEVICE_ID"; }
 func_parser_value() { echo "$1"; }
 check_pipeline() { echo "PIPE $1 $CUDA_VISIBLE_DEVICES $FIRST_ID"; }
@@ -58,6 +58,11 @@ def configure(tmp_path, monkeypatch, pr="5313", scope="", devices="0,1"):
     monkeypatch.setenv("AGILE_PULL_ID", pr)
     monkeypatch.setenv("TEST_RANGE", scope)
     monkeypatch.setenv("DEVICE_ID", devices)
+    monkeypatch.setitem(
+        ADAPTER["prepare"].__globals__, "needs_distributed", lambda base: False
+    )
+    tmp_path = tmp_path / "ci"
+    tmp_path.mkdir()
     (tmp_path / "black_list.txt").write_text("Pipeline:PP-StructureV3\n")
     (tmp_path / "pipeline_config.txt").write_text("ocr: PP-StructureV3: demo\n")
     driver = tmp_path / "ci_run.sh"
@@ -133,10 +138,74 @@ def test_empty_worker_fails(tmp_path, monkeypatch, modules, pipelines):
 )
 def test_keep_serial_driver(tmp_path, monkeypatch, pr, scope, devices):
     assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == DRIVER
-    assert not (tmp_path / "gpu_suite.sh").exists()
+    assert not (tmp_path / "ci/gpu_suite.sh").exists()
 
 
 def test_reject_driver_drift(tmp_path):
     for script in (DRIVER.replace("black_list_file", "other"), DRIVER + DRIVER):
         with pytest.raises(ValueError, match="Unexpected PaddleTest"):
             ADAPTER["prepare_parallel"](script, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "paths,expected",
+    [
+        (["paddlex/repo_apis/base/runner.py"], True),
+        (["paddlex/repo_apis/PaddleClas_api/cls/runner.py", "setup.py"], True),
+        (["paddlex/modules/base/trainer.py"], True),
+        (["paddlex/utils/device.py"], True),
+        (["tools/launch_worker.py"], True),
+        (["tests/test_distributed.py"], True),
+        (["tools/report_gpu_ci.py", ".github/workflows/gpu_v100_ci.yml"], False),
+        ([], True),
+    ],
+)
+def test_distributed_selection(paths, expected, monkeypatch):
+    def diff(args):
+        assert "--no-renames" in args and "-z" in args
+        return b"\0".join(os.fsencode(p) for p in paths)
+
+    monkeypatch.setattr(subprocess, "check_output", diff)
+    assert ADAPTER["needs_distributed"]("a" * 40) is expected
+
+
+def test_missing_diff_preserves_distributed(monkeypatch):
+    def fail(args):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(subprocess, "check_output", fail)
+    for base in (None, "", "b" * 40):
+        assert ADAPTER["needs_distributed"](base)
+
+
+def test_moved_marker_fails(tmp_path):
+    marker = "device_info=$(get_device_list)"
+    with pytest.raises(ValueError, match="Unexpected PaddleTest"):
+        ADAPTER["prepare_parallel"](DRIVER.replace(marker, "") + marker, tmp_path)
+
+
+@pytest.mark.parametrize("fail", ["0", "1"])
+def test_stop_slow_sibling(tmp_path, monkeypatch, fail):
+    driver = configure(tmp_path, monkeypatch)
+    (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+    suite = driver.parent / "gpu_suite.sh"
+    suite.write_text(
+        """
+echo "HOME $HOME $PADDLE_HOME"
+if [[ "$DEVICE_ID" == "$FAIL" ]]; then sleep 0.25; exit 17; fi
+sleep 12
+echo "slow worker finished"
+"""
+    )
+    p = subprocess.run(
+        ["bash", str(driver)],
+        cwd=tmp_path,
+        env=dict(os.environ, FAIL=fail),
+        capture_output=True,
+        text=True,
+        timeout=6,
+    )
+    assert p.returncode == 17
+    assert "slow worker finished" not in p.stdout
+    for i in ("0", "1"):
+        assert f"home-{i}/.cache/paddle" in p.stdout
