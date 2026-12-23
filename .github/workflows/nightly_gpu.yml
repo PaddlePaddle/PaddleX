@@ -1,0 +1,102 @@
+name: Schedule distributed GPU regression
+
+on:
+  schedule:
+    # 02:17 and 05:17 in Beijing. The second slot is for a busy first slot.
+    - cron: "17 18,21 * * *"
+
+permissions: {}
+
+concurrency:
+  group: nightly-gpu-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'PaddlePaddle/PaddleX' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # Never check out or execute repository code with this token. Only
+      # dispatch the existing, runner-approved full workflow on develop.
+      - name: Check GPU queue and dispatch distributed regression
+        shell: python3 -I -S {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timedelta, timezone
+
+          repo = "PaddlePaddle/PaddleX"
+          workflow = "actions/workflows/gpu_v100_ci.yml"
+          full = {"event": "workflow_dispatch", "branch": "develop"}
+
+          def api(path, method="GET", **params):
+              args = ["gh", "api", "--method", method, "-H", "X-GitHub-Api-Version: 2026-03-10",
+                      f"repos/{repo}/{path}"]
+              for key, value in params.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args))
+
+          def latest(**filters):
+              runs = api(f"{workflow}/runs", per_page=1, **filters)["workflow_runs"]
+              return runs[0] if runs else None
+
+          def report(message):
+              print(message, flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print(message, file=summary)
+                  print(file=summary)
+
+          def link(run_id):
+              return f"[Run {run_id}](https://github.com/{repo}/actions/runs/{run_id})"
+
+          def schedule(now):
+              # Delayed cron events must not launch a long job during the day.
+              if not 2 <= now.hour < 6:
+                  return "Outside the overnight window."
+              target = os.environ["GITHUB_SHA"]
+              report(f"Target develop commit `{target}`")
+              # PR successes can be targeted, single-GPU or CPU-only.
+              passed = latest(**full, status="success")
+              if passed:
+                  report(f"Last successful regression {link(passed['id'])} at `{passed['head_sha']}`")
+                  if passed["head_sha"] == target:
+                      return "This commit already passed distributed regression."
+
+              # A failed or cancelled dispatch can retry the next night. Do
+              # not consume both slots on a broken revision or override a cancel.
+              midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+              since = midnight.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              recent = latest(**full, created=f">={since}")
+              if recent:
+                  return f"Already dispatched tonight. See {link(recent['id'])}."
+
+              # Filter on the server so a long-running PR cannot fall off page one.
+              for status in ("requested", "waiting", "pending", "queued", "in_progress"):
+                  busy = latest(status=status)
+                  if busy:
+                      return f"Deferring to {link(busy['id'])} ({status})."
+
+              if api("git/ref/heads/develop")["object"]["sha"] != target:
+                  return "Develop advanced. Defer to the next slot."
+
+              # Dispatch once. The GPU workflow checks out and verifies its
+              # event SHA. Also detect a branch update racing the dispatch.
+              run_id = api(f"{workflow}/dispatches", "POST", ref="develop")["workflow_run_id"]
+              report(f"Distributed regression {link(run_id)}")
+              run = api(f"actions/runs/{run_id}")
+              actual = run["head_sha"]
+              report(f"Dispatched commit `{actual}`")
+              if run["event"] != "workflow_dispatch" or run["head_branch"] != "develop" or actual != target:
+                  raise SystemExit("Dispatched revision differs from the scheduled develop commit.")
+              return "Track the GPU result in the linked regression run."
+
+          if __name__ == "__main__":
+              beijing = timezone(timedelta(hours=8))
+              report(schedule(datetime.now(beijing)))
