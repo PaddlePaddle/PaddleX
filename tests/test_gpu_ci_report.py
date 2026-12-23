@@ -240,3 +240,47 @@ def test_missing_predictions_reports_coverage_instead_of_setup(capsys):
     assert "FAIL Coverage / predictions" in result
     out = capsys.readouterr().out
     assert "::error::" in out and error in out
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_setup_and_model_download_timings(monkeypatch, capsys, skip):
+    monkeypatch.setattr(REPORT["time"], "monotonic", lambda: now)
+    now = 0
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for now, line in [
+        (1, "+ pip uninstall paddlepaddle -y"),
+        (5, "+ eval pip install -e '.[base]'"),
+        (
+            15,
+            (
+                "GPU setup: training suites skipped"
+                if skip
+                else "+ eval paddlex --install -y"
+            ),
+        ),
+        (20, "unrelated" if skip else "+ eval paddlex --install -y"),
+        (25, "+ pip freeze"),
+        (30, "GPU1|" + PIPELINE),
+        (
+            31,
+            "GPU1|Connecting to https://host/paddlex/official_inference_model/v1/example.tar ...",
+        ),
+        (32, "GPU0|" + MODEL + "predict"),
+        (33, "GPU0|Connecting to https://host/inputs/example.tar ..."),
+        (34, "GPU0|Extracting example.tar"),
+        (36, "GPU1|Extracting example.tar"),
+        (37, "GPU0|++ last_status=0"),
+        (38, "GPU1|++ last_status=0"),
+        (39, "GPU0 exit 0"),
+        (40, "GPU1 exit 0"),
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(0, summary)
+    for text in (summary.getvalue(), capsys.readouterr().out):
+        assert "Paddle 4.0s · PaddleX 10.0s" in text
+        assert ("Training suites skipped" if skip else "Training suites 10.0s") in text
+        assert "First case after 30.0s" in text
+        assert "https://" not in text
+    assert summary.getvalue().count("observed BOS model downloads") == 1
+    assert "5.0s for 1 observed" in summary.getvalue()

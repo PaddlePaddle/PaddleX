@@ -59,6 +59,33 @@ def configure_structure(ci):
     )
 
 
+def prepare_prediction_setup(setup):
+    """Keep PaddleTest's editable base install and environment check."""
+    # The upstream condition runs the training repo installer even for a
+    # pipeline PR. CI_DEBUG also disables real tests, so never use it here.
+    guard = 'if [[ $TEST_RANGE != "pipeline" || -z $CI_DEBUG ]];then'
+    installer = guard + "\n    eval ${install_deps_cmd}"
+    markers = (
+        """install_pdx_cmd='pip install -e ".[base]"'""",
+        "eval $install_pdx_cmd",
+        installer,
+        "pip freeze > all_packages.txt",
+        'cmd="${PYTHON_PATH} ${BASE_PATH}/tools.py --check_env"',
+    )
+    offset = 0
+    for marker in markers:
+        if setup.count(marker) != 1 or marker not in setup[offset:]:
+            raise ValueError(f"Unexpected PaddleTest prediction setup: {marker}")
+        offset = setup.index(marker) + len(marker)
+    # Preserve the original installer and retries for explicit suite requests.
+    return setup.replace(
+        installer,
+        "if [[ -z $MODE ]]; then\n"
+        '    echo "GPU setup: training suites skipped"\n'
+        + installer.replace("if ", "elif ", 1),
+    )
+
+
 def prepare_parallel(script, ci, scope=""):
     """Split only after installation and environment checks, inside the GPU container."""
     boundary = "IFS=$' '\nblack_list_file="
@@ -78,6 +105,8 @@ def prepare_parallel(script, ci, scope=""):
         for marker in markers:
             if section.count(marker) != 1 or script.count(marker) != 1:
                 raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
+    if scope in ("inference", "pipeline"):
+        setup = prepare_prediction_setup(setup)
     # Leave batch sizes, dataset sizes, epochs, blacklists and all model checks
     # unchanged. Each module (including the dataset it rewrites) has one owner.
     if scope == "inference":

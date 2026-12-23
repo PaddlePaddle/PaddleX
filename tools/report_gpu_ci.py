@@ -105,7 +105,9 @@ class Progress:
         self.label = label
         self.prefix = f"[{label}] " if label.startswith("GPU") else ""
         self.start = self.since = time.monotonic()
-        self.end = None
+        self.end = self.first_case = self.download = None
+        self.downloads = 0
+        self.download_time = 0.0
         self.case = ("Setup", label)
         self.phase = "install"
         self.counts = Counter()
@@ -143,7 +145,22 @@ class Progress:
             event = ("OCR", target[1], "predict")
         if line in COVERAGE_ERRORS:
             event = ("Coverage", COVERAGE_ERRORS[line], "check")
+        # Measure completed BOS model transfers only. Inputs and extraction
+        # are part of case time, but not part of download time.
+        if line.startswith("Connecting to "):
+            model = re.fullmatch(
+                r"Connecting to https://[^/]+/paddlex/official_inference_model/[^/]+/([^/ ]+\.tar) \.\.\.",
+                line,
+            )
+            self.download = (model[1], time.monotonic()) if model else None
+        elif self.download and line == "Extracting " + self.download[0]:
+            self.downloads += 1
+            self.download_time += time.monotonic() - self.download[1]
+            self.download = None
         if event:
+            self.download = None
+            if self.first_case is None:
+                self.first_case = time.monotonic()
             if self.case != event[:2]:
                 # PaddleTest is sequential and stops on exhausted retries.
                 self.finish_case(
@@ -184,6 +201,12 @@ class Progress:
             f"### {self.label} · exit {status} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
             file=summary,
         )
+        if self.downloads:
+            print(
+                f"Case times include {self.download_time:.1f}s for {self.downloads} "
+                "observed BOS model downloads.\n",
+                file=summary,
+            )
         if status:
             print(f"**Failed** — {failed}\n", file=summary)
             if error:
@@ -218,6 +241,26 @@ class ContainerReport:
         self.setup = Progress(label)
         self.gpus = {}
         self.exits = {}
+        self.stages = {}
+
+    def setup_timings(self):
+        # Use PaddleTest's shell trace. Count retries in the original phase.
+        stages = self.stages
+        parts = []
+        for name, end in (
+            ("Paddle", "PaddleX"),
+            ("PaddleX", "Training suites"),
+            ("Training suites", "Freeze"),
+        ):
+            if name in stages and end in stages:
+                if name == "Training suites" and "Skipped" in stages:
+                    parts.append("Training suites skipped")
+                else:
+                    parts.append(f"{name} {stages[end] - stages[name]:.1f}s")
+        starts = [p.first_case for p in self.gpus.values() if p.first_case is not None]
+        if starts:
+            parts.append(f"First case after {min(starts) - self.setup.start:.1f}s")
+        return " · ".join(parts)
 
     def feed(self, line):
         if line.startswith(("GPU0|", "GPU1|")):
@@ -239,6 +282,18 @@ class ContainerReport:
             "GPU scope: two single-GPU workers",
         ):
             print(line, flush=True)
+        if not self.gpus and self.setup.label == "PaddleTest":
+            if line == "+ pip uninstall paddlepaddle -y":
+                self.stages.setdefault("Paddle", time.monotonic())
+            elif line.startswith("+ eval pip install -e "):
+                self.stages.setdefault("PaddleX", time.monotonic())
+            elif line.startswith("+ eval paddlex --install "):
+                self.stages.setdefault("Training suites", time.monotonic())
+            elif line == "GPU setup: training suites skipped":
+                self.stages.setdefault("Training suites", time.monotonic())
+                self.stages["Skipped"] = True
+            elif line == "+ pip freeze":
+                self.stages.setdefault("Freeze", time.monotonic())
         self.setup.feed(line)
 
     def finish(self, status, summary):
@@ -250,6 +305,10 @@ class ContainerReport:
             f"### PaddleTest · exit {status} · shared setup {setup:.0f}s\n",
             file=summary,
         )
+        timings = self.setup_timings()
+        if timings:
+            print(timings, flush=True)
+            print(timings + "\n", file=summary)
         missing = {"GPU0", "GPU1"} - self.exits.keys()
         if missing:
             print(f"::warning::No exit status for {', '.join(sorted(missing))}.")
