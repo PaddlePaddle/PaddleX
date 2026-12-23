@@ -14,8 +14,8 @@
 
 """Adapt the downloaded PaddleTest driver inside the disposable GPU container."""
 
-import re
 import sys
+import re
 from pathlib import Path
 
 
@@ -43,8 +43,23 @@ def prepare_driver(script):
     return "".join(lines)
 
 
+def configure_structure(ci):
+    """Enable default PP-StructureV3 in every PaddleTest run."""
+    # PaddleTest silently skips pipelines without an input.
+    config = (ci / "pipeline_config.txt").read_text(encoding="utf-8")
+    if not re.search(r"^ocr: PP-StructureV3: \S+", config, re.MULTILINE):
+        raise ValueError("Missing PaddleTest input for PP-StructureV3")
+    blocklist = ci / "black_list.txt"
+    lines = blocklist.read_text(encoding="utf-8").splitlines(keepends=True)
+    blocklist.write_text(
+        "".join(line for line in lines if line.strip() != "Pipeline:PP-StructureV3"),
+        encoding="utf-8",
+    )
+
+
 if __name__ == "__main__":
     driver = Path(sys.argv[1])
+    configure_structure(driver.parent)
     driver.write_text(
         prepare_driver(driver.read_text(encoding="utf-8")), encoding="utf-8"
     )
