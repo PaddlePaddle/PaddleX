@@ -1,0 +1,293 @@
+# Copyright (c) 2026 PaddlePaddle Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Report GPU progress from the isolated container. Only Docker decides test status."""
+
+import io
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import Counter, deque
+from pathlib import Path
+
+
+def clean(line):
+    line = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", line)
+    line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", line)
+    line = re.sub(r"(https?://)[^/\s]+@", r"\1***@", line)
+    line = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?***", line)
+    line = re.sub(r"\b(?:gh[pousr]_[\w-]+|github_pat_[\w-]+)", "***", line)
+    # Do not confuse model settings (e.g. replace_empty_cell_token) with
+    # credentials. Keep exception and configuration names for diagnosis.
+    return re.sub(
+        r"""(?i)(\b(?:authorization|token)|(?:password|secret|api[_-]?key|(?:hf|access|auth|github|private|refresh|bearer|security)[_-]token))(["']?\s*[:=]\s*).*""",
+        r"\1\2[redacted]",
+        line,
+    )
+
+
+def records(raw):
+    """Separate LF-framed workers before interpreting progress or masking secrets."""
+    with io.TextIOWrapper(
+        raw, encoding="utf-8", errors="replace", newline="\n"
+    ) as stream:
+        prefix = None
+        for part in iter(lambda: stream.readline(65536), ""):
+            if prefix is None:
+                prefix = part[:5] if part.startswith(("GPU0|", "GPU1|")) else ""
+                part = part[len(prefix) :]
+            for segment in part.rstrip("\n").split("\r"):
+                if segment:
+                    yield prefix + clean(segment)
+            if part.endswith("\n"):
+                prefix = None
+
+
+def command(line):
+    # Use only the actual shell invocation, not its echo, eval or progress bar.
+    # Dataset checks and model artifact checks belong to their parent case.
+    if not re.match(r"^\+{2,} timeout 30m ", line):
+        return
+    pipeline = re.search(r"paddlex --pipeline ([\w.-]+) ", line)
+    if pipeline:
+        return "Pipeline", pipeline[1], "predict"
+    config = re.search(r"modules/([\w.-]+)/([\w.-]+)\.yaml ", line)
+    mode = re.search(r"Global.mode=(\w+)", line)
+    if config and mode:
+        if mode[1] == "check_dataset":
+            return "Dataset", config[1], mode[1]
+        return "Model", config[2], mode[1]
+    if config and "--download_dataset " in line:
+        return "Dataset", config[1], "download"
+    check = re.search(
+        r"--check --(\w+) --output \S*/outputs/(?:gpu[01]/)?([\w.-]+)_dataset_check",
+        line,
+    )
+    if check:
+        return "Dataset", check[2], check[1]
+    check = re.search(
+        r"--check --(\w+) --output \S*/outputs/(?:gpu[01]/)?[\w.-]+_output/([\w.-]+)",
+        line,
+    )
+    if check:
+        return "Model", check[2], check[1]
+
+
+def print_tail(tail, error):
+    # Do not interpret arbitrary container output as runner commands.
+    for line in ([error] if error and error not in tail else []) + list(tail):
+        print("  | " + line.replace("::", ": :").replace("##[", "# #["))
+
+
+class Progress:
+    def __init__(self, label):
+        self.label = label
+        self.prefix = f"[{label}] " if label.startswith("GPU") else ""
+        self.start = self.since = time.monotonic()
+        self.end = None
+        self.case = ("Setup", label)
+        self.phase = "install"
+        self.counts = Counter()
+        self.durations = Counter()
+        self.tail = deque(maxlen=80)
+        self.rows = []
+        self.first_error = ""
+        self.retries = self.failures = 0
+        self.complete = False
+
+    def finish_case(self, status):
+        kind, name = self.case
+        elapsed = (self.end or time.monotonic()) - self.since
+        if self.prefix and kind == "Setup" and status == "PASS":
+            return
+        self.durations[kind] += elapsed
+        self.counts[kind, status] += 1
+        attempts = f" · {self.failures} failed attempts" if self.failures else ""
+        row = f"{status} {kind} / {name} · {elapsed:.1f}s{attempts}"
+        print(self.prefix + row, flush=True)
+        if len(self.rows) < 500:
+            self.rows.append(row)
+        if self.failures:
+            self.retries += self.failures - (status == "FAIL")
+        self.failures = 0
+        self.first_error = ""
+
+    def feed(self, line):
+        if not line.strip():
+            return
+        self.tail.append(line[:800])
+        event = command(line)
+        target = self.label == "OCR" and re.fullmatch(r"Running ([\w.-]+)", line)
+        if target:
+            event = ("OCR", target[1], "predict")
+        if line in ("ERROR: no pipelines ran", "ERROR: no training ran"):
+            event = (
+                "Coverage",
+                "pipelines" if "pipelines" in line else "training",
+                "check",
+            )
+        if event:
+            if self.case != event[:2]:
+                # PaddleTest is sequential and stops on exhausted retries.
+                self.finish_case(
+                    "PASS" if self.complete or self.case[0] == "Setup" else "UNKNOWN"
+                )
+                self.case = event[:2]
+                self.since = time.monotonic()
+                print(
+                    f"{self.prefix}Running {self.case[0]} / {self.case[1]}", flush=True
+                )
+            if self.phase != event[2]:
+                self.first_error = ""
+            self.phase = event[2]
+            self.complete = False
+        elif self.case[0] == "OCR":
+            if line.startswith(f"Passed {self.case[1]} in "):
+                self.complete = True
+        elif self.case[0] != "Setup":
+            result = re.fullmatch(r"\++ last_status=(\d+)", line)
+            if result:
+                self.complete = int(result[1]) == 0
+                if not self.complete:
+                    self.failures += 1
+                    print(
+                        f"{self.prefix}Attempt failed: {self.case[1]} / {self.phase} (exit {result[1]})",
+                        flush=True,
+                    )
+        if not self.first_error and re.match(
+            r"^(?:[\w.]*Error|[\w.]*Exception|ERROR|FATAL):", line
+        ):
+            self.first_error = line[:500]
+
+    def finish(self, status, summary):
+        error = self.first_error
+        failed = " / ".join((*self.case, self.phase))
+        self.finish_case("FAIL" if status else "PASS" if self.complete else "UNKNOWN")
+        print(
+            f"### {self.label} · exit {status} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
+            file=summary,
+        )
+        if status:
+            print(f"**Failed** — {failed}\n", file=summary)
+            if error:
+                print(f"    {error}\n", file=summary)
+            print(f"::error::{self.label} exited with {status} during {failed}")
+            print_tail(self.tail, error)
+        if not (self.durations.keys() - {"Setup"}):
+            print("No test cases recognized. Check the diagnostic log.\n", file=summary)
+            print("::warning::No GPU test cases recognized. Check the diagnostic log.")
+        print(
+            "| Stage | Passed | Failed | Unknown | Time |\n|---|---:|---:|---:|---:|",
+            file=summary,
+        )
+        for kind, duration in self.durations.items():
+            counts = " | ".join(
+                str(self.counts[kind, key]) for key in ("PASS", "FAIL", "UNKNOWN")
+            )
+            print(f"| {kind} | {counts} | {duration:.0f}s |", file=summary)
+        print(
+            f"\nRetries: {self.retries}\n\n<details><summary>Case timings</summary>\n",
+            file=summary,
+        )
+        for row in self.rows:
+            print(f"    {row}", file=summary)
+        print("\n</details>\n", file=summary)
+
+
+class ContainerReport:
+    """Keep independent case and error state when two workers interleave."""
+
+    def __init__(self, label):
+        self.setup = Progress(label)
+        self.gpus = {}
+        self.exits = {}
+
+    def feed(self, line):
+        if line.startswith(("GPU0|", "GPU1|")):
+            key = line[:4]
+            if key not in self.gpus:
+                self.gpus[key] = Progress(key)
+            self.gpus[key].feed(line[5:])
+            return
+        end = re.fullmatch(r"(GPU[01]) exit ([0-9]{1,3})", line)
+        if end:
+            if end[1] not in self.gpus:
+                self.gpus[end[1]] = Progress(end[1])
+            self.exits[end[1]] = int(end[2])
+            self.gpus[end[1]].end = time.monotonic()
+            print(line, flush=True)
+            return
+        if line in (
+            "GPU scope: distributed training regression",
+            "GPU scope: two single-GPU workers",
+        ):
+            print(line, flush=True)
+        self.setup.feed(line)
+
+    def finish(self, status, summary):
+        if not self.gpus:
+            self.setup.finish(status, summary)
+            return
+        setup = min(p.start for p in self.gpus.values()) - self.setup.start
+        print(
+            f"### PaddleTest · exit {status} · shared setup {setup:.0f}s\n",
+            file=summary,
+        )
+        missing = {"GPU0", "GPU1"} - self.exits.keys()
+        if missing:
+            print(f"::warning::No exit status for {', '.join(sorted(missing))}.")
+        silent_failure = any(
+            code and not self.gpus[key].tail for key, code in self.exits.items()
+        )
+        if status and (missing or silent_failure or not any(self.exits.values())):
+            print("**Container failed** — see the runner output.\n", file=summary)
+            print(f"::error::PaddleTest container exited with {status}")
+            print_tail(self.setup.tail, self.setup.first_error)
+        for key in sorted(self.gpus, key=lambda k: not self.exits.get(k)):
+            if key in missing:
+                print(f"### {key} · incomplete\n", file=summary)
+                print_tail(self.gpus[key].tail, self.gpus[key].first_error)
+            else:
+                self.gpus[key].finish(self.exits[key], summary)
+
+
+def main(args):
+    label = "OCR" if os.environ.get("OCR_CASES") else "PaddleTest"
+    progress = ContainerReport(label)
+    print(f"Preparing {label} environment", flush=True)
+    path = Path(os.environ["RUNNER_TEMP"]) / f"gpu-{label}.log"
+    with path.open("w", encoding="utf-8") as log, subprocess.Popen(
+        ["docker", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as proc:
+        size = 0
+        for line in records(proc.stdout):
+            if size < 128 * 1024 * 1024:
+                print(line, file=log)
+                size += len(line.encode()) + 1
+                if size >= 128 * 1024 * 1024:
+                    print("[diagnostic log truncated]", file=log)
+            progress.feed(line)
+        status = proc.wait()
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        progress.finish(status, summary)
+    return status if status >= 0 else 128 - status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

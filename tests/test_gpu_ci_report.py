@@ -1,0 +1,234 @@
+# Copyright (c) 2026 PaddlePaddle Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Replay the container stream without launching any GPUs."""
+
+import io
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tools/report_gpu_ci.py"
+REPORT = runpy.run_path(str(SCRIPT))
+PIPELINE = "++ timeout 30m paddlex --pipeline OCR --input example.png"
+MODEL = "++ timeout 30m python main.py -c paddlex/configs/modules/cls/model.yaml -o Global.mode="
+
+
+def replay(lines, status=0, label="PaddleTest"):
+    progress = REPORT["Progress"](label)
+    for line in lines:
+        progress.feed(REPORT["clean"](line))
+    summary = io.StringIO()
+    progress.finish(status, summary)
+    return summary.getvalue()
+
+
+def test_full_run_groups_checks_and_model_phases(capsys):
+    result = replay(
+        [
+            "++ timeout 30m python ci/tools.py --download_dataset --config_path paddlex/configs/modules/cls/test.yaml --dataset_url example",
+            "+ last_status=0",
+            MODEL + "check_dataset",
+            "+ last_status=0",
+            "++ timeout 30m python ci/tools.py --check --check_dataset_result --output /workspace/ci/outputs/cls_dataset_check",
+            "+ last_status=0",
+            MODEL + "train",
+            "+ last_status=0",
+            MODEL + "evaluate",
+            "+ last_status=0",
+            MODEL + "predict",
+            "+ last_status=0",
+            MODEL + "export",
+            "+ last_status=0",
+            "++ timeout 30m python ci/tools.py --check --check_eval_result_json --output /workspace/ci/outputs/cls_output/model",
+            "+ last_status=0",
+            PIPELINE[3:],
+            PIPELINE,
+            "+ last_status=0",
+        ]
+    )
+    for kind in ("Dataset", "Model", "Pipeline"):
+        assert f"| {kind} | 1 | 0 | 0 |" in result
+    assert "UNKNOWN" not in result
+    assert "timeout" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_pipeline_retry(status, capsys):
+    result = replay(
+        [
+            PIPELINE,
+            "ValueError: wrong shape",
+            "+ last_status=1",
+            PIPELINE,
+            "RuntimeError: another issue",
+            f"+ last_status={status}",
+        ],
+        status,
+    )
+    assert "Retries: 1" in result
+    if status:
+        assert "Pipeline / OCR / predict" in result
+        assert "ValueError: wrong shape" in result
+        assert "FAIL Pipeline / OCR" in result
+    else:
+        assert "PASS Pipeline / OCR" in result
+        assert "::error::" not in capsys.readouterr().out
+
+
+def test_ocr_incomplete_and_failure():
+    result = replay(
+        [
+            "Running UVDoc",
+            "Passed UVDoc in 3s",
+            "Running OCR",
+            "RuntimeError: missing model",
+        ],
+        1,
+        "OCR",
+    )
+    assert "| OCR | 1 | 1 | 0 |" in result
+    assert "missing model" in result
+    assert "UNKNOWN OCR / OCR" in replay(["Running OCR"], 0, "OCR")
+
+
+def test_no_recognized_cases(capsys):
+    result = replay(["installing"])
+    assert "No test cases recognized" in result
+    assert "::warning::" in capsys.readouterr().out
+    assert "FAIL Setup" in replay(["ERROR: bad wheel"], 1)
+
+
+@pytest.mark.parametrize("status", [0, 37, 137])
+def test_docker_exit_code_and_diagnostics(tmp_path, status):
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/sh
+echo 'Running layout_parsing'
+echo 'RuntimeError: sample error' >&2
+echo 'https://someone:secret@host/file?signature=private'
+echo 'Authorization: token private'
+echo '::add-mask::fake ##[error]fake'
+echo 'last diagnostic' >&2
+exit "$STATUS"
+"""
+    )
+    docker.chmod(0o755)
+    summary = tmp_path / "summary"
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT), "run", "--rm"],
+        env=dict(
+            os.environ,
+            PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+            OCR_CASES="layout",
+            RUNNER_TEMP=str(tmp_path),
+            GITHUB_STEP_SUMMARY=str(summary),
+            STATUS=str(status),
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == status
+    log = (tmp_path / "gpu-OCR.log").read_text()
+    assert "last diagnostic" in log
+    for content in (log, result.stdout, summary.read_text()):
+        assert "private" not in content and "secret" not in content
+    assert "::add-mask::" not in result.stdout and "##[error]" not in result.stdout
+    assert ("last diagnostic" in result.stdout) == bool(status)
+    assert ("sample error" in summary.read_text()) == bool(status)
+
+
+def test_interleaved_workers(capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in [
+        "GPU1|+" + PIPELINE,
+        "GPU0|+" + MODEL + "train",
+        "GPU1|ValueError: missing input",
+        "GPU0|++ last_status=0",
+        "GPU1|++ last_status=1",
+        "GPU0 exit 0",
+        "GPU1 exit 1",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, success = summary.getvalue().split("### GPU0")
+    assert "GPU1 · exit 1" in failure
+    assert "Pipeline / OCR" in failure and "missing input" in failure
+    assert "PASS Model / model" in success and "missing input" not in success
+    assert "[GPU0] Running Model" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("length", [0, 65531, 65536, 145000])
+def test_worker_progress_preserves_prefix(length):
+    data = io.BytesIO(
+        b"GPU0|10%\r" + b"x" * length + b"\rRuntimeError: bad model\r\n"
+        b"GPU1|replace_empty_cell_token : False\rcls_token=CLS\r\n"
+        b"GPU1|access_token=private\nGPU0 exit 1\nGPU1 exit 0\n"
+    )
+    records = list(REPORT["records"](data))
+    assert records[0] == "GPU0|10%"
+    assert all(
+        x.startswith(("GPU0|", "GPU1|", "GPU0 exit", "GPU1 exit")) for x in records
+    )
+    assert "GPU1|replace_empty_cell_token : False" in records
+    assert "GPU1|cls_token=CLS" in records
+    assert "GPU1|access_token=[redacted]" in records
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in records:
+        report.feed(line)
+    assert report.gpus["GPU0"].first_error == "RuntimeError: bad model"
+    assert not report.gpus["GPU1"].first_error
+    assert not report.setup.tail
+
+
+@pytest.mark.parametrize(
+    "exits",
+    [
+        ["GPU0 exit 0", "GPU1 exit 1"],
+        ["GPU0 exit 0", "GPU1 exit 0"],
+        ["GPU0 exit 0"],
+    ],
+)
+def test_silent_worker_and_container_errors(exits, capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in [
+        "GPU0|" + PIPELINE,
+        "GPU0|+ last_status=0",
+        *exits,
+        "docker error while closing",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    out = capsys.readouterr().out
+    assert "::error::" in out
+    assert "docker error while closing" in out
+    if "GPU1 exit 1" in exits:
+        assert "GPU1 · exit 1" in summary.getvalue()
+    assert "PASS Pipeline / OCR" in summary.getvalue()
+
+
+def test_missing_pipelines_does_not_blame_previous_model():
+    result = replay(
+        [MODEL + "train", "+ last_status=0", "ERROR: no pipelines ran"], 1, "GPU1"
+    )
+    assert "PASS Model / model" in result
+    assert "FAIL Coverage / pipelines" in result
+    assert "| Setup |" not in result

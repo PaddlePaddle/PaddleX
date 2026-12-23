@@ -15,6 +15,7 @@
 
 """Exercise the actual CI scope step with a temporary Git checkout."""
 
+import hashlib
 import os
 import runpy
 import subprocess
@@ -344,6 +345,10 @@ def test_gpu_container_dispatch(tmp_path, groups, expected):
     )
     assert step["env"]["OCR_CASES"] == "${{ needs.plan.outputs.ocr_cases }}"
     assert "needs.plan.outputs.ocr_cases" not in step["run"]
+    reporter = WORKFLOW.parents[2] / "tools/report_gpu_ci.py"
+    digest = hashlib.sha256(reporter.read_bytes()).hexdigest()
+    assert f'echo "{digest}  $reporter" | sha256sum --check -' in step["run"]
+    assert 'python3 -I -S "$reporter" run --rm' in step["run"]
     # Run the workflow loop. Stub Docker and record the program selected by
     # each container. Only forward OCR_CASES if it was passed with -e.
     script = step["run"][step["run"].index("suites=(") :]
@@ -355,6 +360,7 @@ def test_gpu_container_dispatch(tmp_path, groups, expected):
     for key in ("run_id", "event.pull_request.number", "base_ref"):
         script = script.replace("${{ github." + key + " }}", "test")
     stub = r"""
+    python3() { shift 3; docker "$@"; }
     docker() (
         unset OCR_CASES
         while (( $# > 1 )); do
