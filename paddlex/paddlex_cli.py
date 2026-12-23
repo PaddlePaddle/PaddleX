@@ -636,7 +636,11 @@ def main():
         )
     else:
         if args.get_pipeline_config is not None:
-            interactive_get_pipeline(args.get_pipeline_config, args.save_path)
+            interactive_get_pipeline(
+                args.get_pipeline_config,
+                args.save_path,
+                overwrite=args.update_repos,
+            )
         else:
             pipeline_args_dict = {}
 

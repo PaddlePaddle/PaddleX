@@ -19,15 +19,21 @@ from ..inference.utils.get_pipeline_path import get_pipeline_path
 from ..utils import logging
 
 
-def interactive_get_pipeline(pipeline, save_path):
+def interactive_get_pipeline(pipeline, save_path, overwrite=False):
     file_path = get_pipeline_path(pipeline)
     file_name = Path(file_path).name
 
     if save_path is None:
-        logging.info(
-            "Please enter the path that you want to save the pipeline config file: (default `./`)"
-        )
-        target_path = input() or "."
+        if overwrite:
+            target_path = "."
+        else:
+            logging.info(
+                "Please enter the path that you want to save the pipeline config file: (default `./`)"
+            )
+            try:
+                target_path = input() or "."
+            except EOFError:
+                target_path = "."
     else:
         target_path = save_path
     target_path = Path(target_path)
@@ -42,10 +48,17 @@ def interactive_get_pipeline(pipeline, save_path):
             logging.error(f"Failed to create directory: {e}")
             return
 
-    if target_path.exists():
+    if target_path.exists() and not overwrite:
         logging.info(f"The file({target_path}) already exists. Is it covered? (y/N):")
-        overwrite = input().lower()
-        if overwrite != "y":
+        try:
+            answer = input().strip().lower()
+        except EOFError:
+            logging.warning(
+                f"The file({target_path}) already exists and stdin is non-interactive. "
+                "Pass `-y`/`--yes` to overwrite it. Exit!"
+            )
+            return
+        if answer not in ("y", "yes"):
             logging.warning("Exit!")
             return
     try:
