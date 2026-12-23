@@ -37,6 +37,8 @@ __all__ = [
 def get_flag_from_env_var(name, default, format_func=str):
     """get_flag_from_env_var"""
     env_var = os.environ.get(name, default)
+    if format_func is not str:
+        return format_func(env_var)
     if env_var in (True, "True", "true", "TRUE", "1"):
         return True
     elif env_var in (False, "False", "false", "FALSE", "0"):
@@ -70,7 +72,7 @@ DISABLE_DEVICE_FALLBACK = get_flag_from_env_var(
 )
 
 MODEL_SOURCE = os.environ.get("PADDLE_PDX_MODEL_SOURCE", "huggingface").lower()
-DISABLE_MODEL_SOURCE_CHECK = os.environ.get(
+DISABLE_MODEL_SOURCE_CHECK = get_flag_from_env_var(
     "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", False
 )
 
