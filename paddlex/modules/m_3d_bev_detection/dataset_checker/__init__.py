@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pickle
 from pathlib import Path
 
+from ....utils.safe_pickle import safe_pickle_load
 from ...base import BaseDatasetChecker
 from ..model_list import MODELS
 from .dataset_src import check, deep_analyse
@@ -73,7 +73,7 @@ class BEVFusionDatasetChecker(BaseDatasetChecker):
         return meta
 
     def data_infos(self, ann_file, max_sample_num):
-        data = pickle.load(open(ann_file, "rb"))
+        data = safe_pickle_load(ann_file)
         data_infos = list(sorted(data["infos"], key=lambda e: e["timestamp"]))
         data_infos = data_infos[:max_sample_num]
         return data_infos
