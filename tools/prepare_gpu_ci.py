@@ -14,8 +14,9 @@
 
 """Adapt the downloaded PaddleTest driver inside the disposable GPU container."""
 
-import sys
+import os
 import re
+import sys
 from pathlib import Path
 
 
@@ -57,9 +58,54 @@ def configure_structure(ci):
     )
 
 
-if __name__ == "__main__":
-    driver = Path(sys.argv[1])
-    configure_structure(driver.parent)
-    driver.write_text(
-        prepare_driver(driver.read_text(encoding="utf-8")), encoding="utf-8"
+def prepare_parallel(script, ci):
+    """Split only after installation and environment checks, inside the GPU container."""
+    boundary = "IFS=$' '\nblack_list_file="
+    module = 'module_name=$(func_parser_value "${lines[line_num]}")'
+    train = "device_info=$(get_device_list)"
+    pipeline = 'check_pipeline $pipeline_name "" "" $input'
+    for marker in (
+        boundary,
+        module,
+        train,
+        pipeline,
+        "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
+    ):
+        if script.count(marker) != 1:
+            raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
+    setup, suite = script.split(boundary)
+    # Leave batch sizes, dataset sizes, epochs, blacklists and all model checks
+    # unchanged. Each module (including the dataset it rewrites) has one owner.
+    setup = setup.replace(
+        train,
+        train + '\n            if [[ "$mode" == train ]]; then ((train_count+=1)); fi',
     )
+    suite = (boundary + suite).replace(
+        module, module + '\n            owns_module "$module_name" || continue'
+    )
+    suite = suite.replace(pipeline, pipeline + "\n    ((pipeline_count+=1))")
+    # The upstream early exit for model-only runs must validate its work too.
+    suite = suite.replace(
+        "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
+        "(( train_count > 0 )) || exit 1\nif [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then",
+    )
+    suite += "\n(( pipeline_count > 0 )) || exit 1\n"
+    (ci / "gpu_suite.sh").write_text(suite, encoding="utf-8")
+    return setup + "source tools/parallel_gpu_ci.sh\n"
+
+
+def prepare(driver):
+    configure_structure(driver.parent)
+    script = prepare_driver(driver.read_text(encoding="utf-8"))
+    # Manual dispatch keeps the original distributed regression path.
+    if (
+        os.environ.get("AGILE_PULL_ID")
+        and not os.environ.get("TEST_RANGE")
+        and os.environ.get("DEVICE_ID") == "0,1"
+    ):
+        script = prepare_parallel(script, driver.parent)
+    driver.write_text(script, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]))

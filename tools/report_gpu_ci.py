@@ -40,7 +40,7 @@ def clean(line):
 def command(line):
     # Use only the actual shell invocation, not its echo, eval or progress bar.
     # Dataset checks and model artifact checks belong to their parent case.
-    if not line.startswith("++ timeout 30m "):
+    if not re.match(r"^\+{2,} timeout 30m ", line):
         return
     pipeline = re.search(r"paddlex --pipeline ([\w.-]+) ", line)
     if pipeline:
@@ -54,12 +54,14 @@ def command(line):
     if config and "--download_dataset " in line:
         return "Dataset", config[1], "download"
     check = re.search(
-        r"--check --(\w+) --output \S*/outputs/([\w.-]+)_dataset_check", line
+        r"--check --(\w+) --output \S*/outputs/(?:gpu[01]/)?([\w.-]+)_dataset_check",
+        line,
     )
     if check:
         return "Dataset", check[2], check[1]
     check = re.search(
-        r"--check --(\w+) --output \S*/outputs/[\w.-]+_output/([\w.-]+)", line
+        r"--check --(\w+) --output \S*/outputs/(?:gpu[01]/)?[\w.-]+_output/([\w.-]+)",
+        line,
     )
     if check:
         return "Model", check[2], check[1]
@@ -68,7 +70,9 @@ def command(line):
 class Progress:
     def __init__(self, label):
         self.label = label
+        self.prefix = f"[{label}] " if label.startswith("GPU") else ""
         self.start = self.since = time.monotonic()
+        self.end = None
         self.case = ("Setup", label)
         self.phase = "install"
         self.counts = Counter()
@@ -81,12 +85,12 @@ class Progress:
 
     def finish_case(self, status):
         kind, name = self.case
-        elapsed = time.monotonic() - self.since
+        elapsed = (self.end or time.monotonic()) - self.since
         self.durations[kind] += elapsed
         self.counts[kind, status] += 1
         attempts = f" · {self.failures} failed attempts" if self.failures else ""
         row = f"{status} {kind} / {name} · {elapsed:.1f}s{attempts}"
-        print(row, flush=True)
+        print(self.prefix + row, flush=True)
         if len(self.rows) < 500:
             self.rows.append(row)
         if self.failures:
@@ -110,7 +114,9 @@ class Progress:
                 )
                 self.case = event[:2]
                 self.since = time.monotonic()
-                print(f"Running {self.case[0]} / {self.case[1]}", flush=True)
+                print(
+                    f"{self.prefix}Running {self.case[0]} / {self.case[1]}", flush=True
+                )
             if self.phase != event[2]:
                 self.first_error = ""
             self.phase = event[2]
@@ -119,13 +125,13 @@ class Progress:
             if line.startswith(f"Passed {self.case[1]} in "):
                 self.complete = True
         elif self.case[0] != "Setup":
-            result = re.fullmatch(r"\+ last_status=(\d+)", line)
+            result = re.fullmatch(r"\++ last_status=(\d+)", line)
             if result:
                 self.complete = int(result[1]) == 0
                 if not self.complete:
                     self.failures += 1
                     print(
-                        f"Attempt failed: {self.case[1]} / {self.phase} (exit {result[1]})",
+                        f"{self.prefix}Attempt failed: {self.case[1]} / {self.phase} (exit {result[1]})",
                         flush=True,
                     )
         if not self.first_error and re.match(
@@ -138,14 +144,14 @@ class Progress:
         failed = " / ".join((*self.case, self.phase))
         self.finish_case("FAIL" if status else "PASS" if self.complete else "UNKNOWN")
         print(
-            f"### {self.label} · exit {status} · {time.monotonic() - self.start:.0f}s\n",
+            f"### {self.label} · exit {status} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
             file=summary,
         )
         if status:
             print(f"**Failed** — {failed}\n", file=summary)
             if error:
                 print(f"    {error}\n", file=summary)
-            print(f"::error::GPU container exited with {status} during {failed}")
+            print(f"::error::{self.label} exited with {status} during {failed}")
             # Do not interpret arbitrary container output as runner commands.
             for line in ([error] if error and error not in self.tail else []) + list(
                 self.tail
@@ -172,9 +178,47 @@ class Progress:
         print("\n</details>\n", file=summary)
 
 
+class ContainerReport:
+    """Keep independent case and error state when two workers interleave."""
+
+    def __init__(self, label):
+        self.setup = Progress(label)
+        self.gpus = {}
+        self.exits = {}
+
+    def feed(self, line):
+        if line.startswith(("GPU0|", "GPU1|")):
+            key = line[:4]
+            if key not in self.gpus:
+                self.gpus[key] = Progress(key)
+            self.gpus[key].feed(line[5:])
+            return
+        end = re.fullmatch(r"(GPU[01]) exit ([0-9]{1,3})", line)
+        if end and end[1] in self.gpus:
+            self.exits[end[1]] = int(end[2])
+            self.gpus[end[1]].end = time.monotonic()
+            print(line, flush=True)
+            return
+        self.setup.feed(line)
+
+    def finish(self, status, summary):
+        if not self.gpus:
+            self.setup.finish(status, summary)
+            return
+        setup = min(p.start for p in self.gpus.values()) - self.setup.start
+        print(
+            f"### PaddleTest · exit {status} · shared setup {setup:.0f}s\n",
+            file=summary,
+        )
+        if set(self.exits) != {"GPU0", "GPU1"}:
+            print("::warning::Missing GPU worker status. Check the diagnostic log.")
+        for key in sorted(self.gpus, key=lambda k: not self.exits.get(k, status)):
+            self.gpus[key].finish(self.exits.get(key, status), summary)
+
+
 def main(args):
     label = "OCR" if os.environ.get("OCR_CASES") else "PaddleTest"
-    progress = Progress(label)
+    progress = ContainerReport(label)
     print(f"Preparing {label} environment", flush=True)
     path = Path(os.environ["RUNNER_TEMP"]) / f"gpu-{label}.log"
     with path.open("w", encoding="utf-8") as log, subprocess.Popen(

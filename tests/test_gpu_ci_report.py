@@ -152,3 +152,24 @@ exit "$STATUS"
     assert "::add-mask::" not in result.stdout and "##[error]" not in result.stdout
     assert ("last diagnostic" in result.stdout) == bool(status)
     assert ("sample error" in summary.read_text()) == bool(status)
+
+
+def test_interleaved_workers(capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    for line in [
+        "GPU1|+" + PIPELINE,
+        "GPU0|+" + MODEL + "train",
+        "GPU1|ValueError: missing input",
+        "GPU0|++ last_status=0",
+        "GPU1|++ last_status=1",
+        "GPU0 exit 0",
+        "GPU1 exit 1",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, success = summary.getvalue().split("### GPU0")
+    assert "GPU1 · exit 1" in failure
+    assert "Pipeline / OCR" in failure and "missing input" in failure
+    assert "PASS Model / model" in success and "missing input" not in success
+    assert "[GPU0] Running Model" in capsys.readouterr().out
