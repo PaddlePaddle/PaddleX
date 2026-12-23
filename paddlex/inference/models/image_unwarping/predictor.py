@@ -21,7 +21,11 @@ from ...common.batch_sampler import ImageBatchSampler
 from ...common.reader import ReadImage
 from ..common import Normalize, ToBatch, ToCHWImage
 from ..predictors import RunnerPredictor, TransformersPredictor
-from .processors import DocTrPostProcess
+from .processors import (
+    CzurDocDewarpPostProcess,
+    CzurDocDewarpPreProcess,
+    DocTrPostProcess,
+)
 from .result import DocTrResult
 
 WARP_TRANSFORMERS_MODELS = ["UVDoc"]
@@ -91,6 +95,34 @@ class WarpRunnerPredictor(RunnerPredictor):
             "page_index": batch_data.page_indexes,
             "input_img": batch_raw_imgs,
             "doctr_img": batch_warp_preds,
+        }
+
+
+class CzurDocDewarpRunnerPredictor(RunnerPredictor):
+    """Predict inverse UV in a fixed-size batch, then sample each original page."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.read_op = ReadImage(format="BGR")
+        self.preprocess = CzurDocDewarpPreProcess()
+        self.postprocess = CzurDocDewarpPostProcess()
+
+    def _build_batch_sampler(self):
+        return ImageBatchSampler()
+
+    def _get_result_class(self):
+        return DocTrResult
+
+    def process(self, batch_data):
+        images = self.read_op(batch_data.instances)
+        outputs = self.runner(x=[self.preprocess(images)])
+        if len(outputs) != 1:
+            raise ValueError("CzurDoc-Dewarp expects a single UV output")
+        return {
+            "input_path": batch_data.input_paths,
+            "page_index": batch_data.page_indexes,
+            "input_img": images,
+            "doctr_img": self.postprocess(images, outputs[0]),
         }
 
 

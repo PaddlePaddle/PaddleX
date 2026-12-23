@@ -12,4 +12,5 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .czur_doc_dewarp import CzurDocDewarpNet
 from .uvdoc import UVDocNet

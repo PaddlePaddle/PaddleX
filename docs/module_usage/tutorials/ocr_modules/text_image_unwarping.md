@@ -5,11 +5,12 @@ comments: true
 # 文本图像矫正模块使用教程
 
 ## 一、概述
-文本图像矫正的主要目的是针对图像进行几何变换，以纠正图像中的文档扭曲、倾斜、透视变形等问题，以供后续的文本识别进行更加准确。
+
+文本图像矫正模块通过几何变换校正文档图像中的弯曲、倾斜和透视变形，便于后续文字识别。模块提供 `UVDoc` 和 `CzurDoc-Dewarp` 两个独立的模型。使用 `model_name` 选择模型，使用 `engine` 选择推理引擎。
 
 ## 二、支持模型列表
 
-> 推理耗时仅包含模型推理耗时，不包含前后处理耗时。
+> 推理耗时仅统计模型推理过程，不含前后处理。表中 `-` 表示暂无对应测试数据。
 
 <table>
 <thead>
@@ -32,10 +33,19 @@ comments: true
 <td>30.3</td>
 <td>高精度文本图像矫正模型</td>
 </tr>
+<tr>
+<td>CzurDoc-Dewarp</td>
+<td><a href="https://huggingface.co/CZUR-Research/czur_doc_dewarp/tree/main">静态图模型</a> / <a href="https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/model.safetensors">动态图权重</a></td>
+<td>-</td>
+<td>- / -</td>
+<td>- / -</td>
+<td>99.4（静态图）/ 99.0（动态图）</td>
+<td>文档展平模型，适用于已裁剪的弯曲书页或文档。输出与原图尺寸一致，越界区域填白。</td>
+</tr>
 </tbody>
 </table>
 
-<strong>测试环境说明:</strong>
+<strong>UVDoc 测试环境</strong>
 
   <ul>
       <li><b>性能测试环境</b>
@@ -84,37 +94,80 @@ comments: true
 </table>
 
 ## 三、快速集成
-在快速集成前，首先需要安装PaddleX的wheel包，wheel的安装方式请参考 [PaddleX本地安装教程](../../../installation/installation.md)。完成wheel包的安装后，几行代码即可完成图像矫正模块的推理，可以任意切换该模块下的模型，您也可以将图像矫正的模块中的模型推理集成到您的项目中。运行以下代码前，请您下载[示例图片](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg)到本地。
+
+请参考 [PaddleX 本地安装教程](../../../installation/installation.md) 安装 PaddleX，并将[示例图片](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg)保存为 `doc_test.jpg`。以下两个示例可以独立运行。
+
+### UVDoc
+
+使用 `UVDoc` 时，PaddleX 会自动获取模型文件。默认优先从 Hugging Face 下载，也可以通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 选择 `huggingface`、`aistudio`、`bos` 或 `modelscope`。
 
 ```python
 from paddlex import create_model
+
 model = create_model(model_name="UVDoc")
-output = model.predict("doc_test.jpg", batch_size=1)
-for res in output:
+for res in model.predict("doc_test.jpg", batch_size=1):
     res.print()
-    res.save_to_img(save_path="./output/")
-    res.save_to_json(save_path="./output/res.json")
+    res.save_to_img(save_path="./output/UVDoc.png")
 ```
 
-<b>注：</b>PaddleX 支持多个模型托管平台，官方模型默认优先从 HuggingFace 下载。PaddleX 也支持通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 设置优先使用的托管平台，目前支持 `huggingface`、`aistudio`、`bos`、`modelscope`，如优先使用 `bos`：`PADDLE_PDX_MODEL_SOURCE="bos"`；
+### CzurDoc-Dewarp
 
-运行后，得到的结果为：
+`CzurDoc-Dewarp` 只进行文档展平，不执行自动裁剪或外观增强。若照片中包含页面以外的背景，建议先裁剪出页面。
+
+首次运行时，PaddleX 会从 Hugging Face 仓库 [CZUR-Research/czur_doc_dewarp](https://huggingface.co/CZUR-Research/czur_doc_dewarp) 自动下载所选引擎需要的文件。后续运行会复用缓存。默认使用 Paddle 静态图。
+
+```python
+from paddlex import create_model
+
+model = create_model(model_name="CzurDoc-Dewarp")
+for res in model.predict("doc_test.jpg", batch_size=1):
+    res.print()
+    res.save_to_img(save_path="./output/CzurDoc-Dewarp.png")
+```
+
+使用动态图时，请安装 `safetensors` 并在 `create_model()` 中设置 `engine="paddle_dynamic"`。静态图和动态图分别缓存到 `~/.paddlex/official_models/CzurDoc-Dewarp` 和 `~/.paddlex/official_models/CzurDoc-Dewarp_safetensors`。可用 `PADDLE_PDX_CACHE_HOME` 更改默认缓存根目录。
+
+如需离线部署，可点击下表中的文件名手动下载，将同一行的文件放入同一目录。
+
+| 推理引擎 | 所需文件 |
+| --- | --- |
+| Paddle 静态图（`paddle_static`） | [`inference.yml`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.yml)、[`inference.json`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.json)、[`inference.pdiparams`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.pdiparams) |
+| Paddle 动态图（`paddle_dynamic`） | [`inference.yml`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.yml)、[`model.safetensors`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/model.safetensors) |
+
+也可以使用 Hugging Face 命令行工具，按需运行以下命令之一。
 
 ```bash
-{'res': "{'input_path': 'doc_test.jpg', 'doctr_img': '...'}"}
+# Paddle 静态图
+hf download CZUR-Research/czur_doc_dewarp inference.yml inference.json inference.pdiparams \
+    --local-dir output/CzurDoc-Dewarp
+
+# Paddle 动态图
+hf download CZUR-Research/czur_doc_dewarp inference.yml model.safetensors \
+    --local-dir output/CzurDoc-Dewarp
 ```
 
-运行结果参数含义如下：
-- `input_path`：表示输入待矫正图像的路径
-- `doctr_img`：表示矫正后的图像结果，由于数据过多不便于直接print，所以此处用`...`替换，可以通过`res.save_to_img()`将预测结果保存为图片，通过`res.save_to_json()`将预测结果保存为json文件。
+在 `create_model()` 中设置 `model_dir="output/CzurDoc-Dewarp"` 即可使用本地文件。目录中同时包含两种格式时，默认优先使用静态图。
 
-可视化图片如下：
+### 推理结果
+
+处理 `doc_test.jpg` 时，两个模型的 `res.print()` 都会显示以下字段。
+
+```text
+{'res': {'input_path': 'doc_test.jpg', 'page_index': None, 'doctr_img': '...'}}
+```
+
+- `input_path` 表示输入图像的路径。
+- `page_index` 表示页码索引，输入单张图片时为 `None`。
+- `res["doctr_img"]` 是矫正后的 RGB 图像。打印时用 `...` 省略像素数据。可用 `res.save_to_img()` 保存图像，或用 `res.save_to_json()` 保存预测结果。
+
+下图展示了 `UVDoc` 对示例图片的矫正结果。
 
 <img src="https://raw.githubusercontent.com/cuicheng01/PaddleX_doc_images/refs/heads/main/images/modules/image_unwarp/doc_test_res.jpg">
 
-相关方法、参数等说明如下：
+### 接口说明
 
-* `create_model`实例化图像矫正模型（此处以`UVDoc`为例），具体说明如下：
+通过 `create_model()` 创建图像矫正模型时，可设置以下参数。
+
 <table>
 <thead>
 <tr>
@@ -127,28 +180,28 @@ for res in output:
 </thead>
 <tr>
 <td><code>model_name</code></td>
-<td>模型名称</td>
+<td>模型名称（必填）</td>
 <td><code>str</code></td>
-<td>所有PaddleX支持的模型名称</td>
+<td><code>UVDoc</code>、<code>CzurDoc-Dewarp</code></td>
 <td>无</td>
 </tr>
 <tr>
 <td><code>model_dir</code></td>
-<td>模型存储路径</td>
-<td><code>str</code></td>
-<td>无</td>
-<td>无</td>
+<td>模型文件目录</td>
+<td><code>str | None</code></td>
+<td>省略时自动下载并缓存所选模型。使用本地模型时，指定包含 <code>inference.yml</code> 和对应模型文件的目录。</td>
+<td><code>None</code></td>
 </tr>
 <tr>
 <td><code>device</code></td>
 <td>模型推理设备</td>
-<td><code>str</code></td>
-<td>支持指定GPU具体卡号，如“gpu:0”，其他硬件具体卡号，如“npu:0”，CPU如“cpu”。</td>
-<td><code>gpu:0</code></td>
+<td><code>str | None</code></td>
+<td>例如 <code>gpu:0</code> 或 <code>cpu</code>。省略时由推理引擎选择设备。</td>
+<td><code>None</code></td>
 </tr>
 <tr>
 <td><code>use_hpip</code></td>
-<td>是否启用高性能推理插件</td>
+<td>是否启用高性能推理插件（仅 <code>UVDoc</code> 支持）</td>
 <td><code>bool</code></td>
 <td>无</td>
 <td><code>False</code></td>
@@ -164,7 +217,7 @@ for res in output:
 <td><code>engine</code></td>
 <td>推理引擎</td>
 <td><code>str | None</code></td>
-<td>可选 <code>paddle</code>、<code>paddle_static</code>、<code>paddle_dynamic</code>、<code>hpi</code>、<code>flexible</code>、<code>transformers</code>。</td>
+<td>两个模型均支持 <code>paddle</code>（自动选择）、<code>paddle_static</code> 和 <code>paddle_dynamic</code>。<code>UVDoc</code> 还支持 <code>hpi</code>、<code>onnxruntime</code> 和 <code>transformers</code>。</td>
 <td><code>None</code></td>
 </tr>
 <tr>
@@ -183,7 +236,7 @@ for res in output:
 </tr>
 </table>
 
-* 其中，`model_name` 必须指定，指定 `model_name` 后，默认使用 PaddleX 内置的模型参数，在此基础上，指定 `model_dir` 时，使用用户自定义的模型。
+在文档预处理产线中，可通过 `SubModules.DocUnwarping` 下的 `model_name` 和 `model_dir` 选择矫正模型及其文件目录。
 
 * 调用图像矫正模型的 `predict()` 方法进行推理预测，`predict()` 方法参数有 `input` 和 `batch_size`，具体说明如下：
 
@@ -203,7 +256,7 @@ for res in output:
 <td><code>Python Var</code>/<code>str</code>/<code>dict</code>/<code>list</code></td>
 <td>
 <ul>
-  <li><b>Python变量</b>，如<code>numpy.ndarray</code>表示的图像数据</li>
+  <li><b>Python 变量</b>，如 <code>numpy.ndarray</code> 表示的图像数据。使用 <code>CzurDoc-Dewarp</code> 时，传入 BGR 格式的 <code>uint8</code> 图像。</li>
   <li><b>文件路径</b>，如图像文件的本地路径：<code>/root/data/img.jpg</code></li>
   <li><b>URL链接</b>，如图像文件的网络URL：<a href = "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/general_ocr_rec_001.png">示例</a></li>
   <li><b>本地目录</b>，该目录下需包含待预测数据文件，如本地路径：<code>/root/data/</code></li>
@@ -310,4 +363,4 @@ for res in output:
 
 当前模块暂时不支持微调训练，仅支持推理集成。关于该模块的微调训练，计划在未来支持。
 
-您也可以利用 PaddleX 高性能推理插件来优化您模型的推理过程，进一步提升效率，详细的流程请参考[PaddleX高性能推理指南](../../../pipeline_deploy/high_performance_inference.md)。
+使用 `UVDoc` 时，可参考 [PaddleX 高性能推理指南](../../../pipeline_deploy/high_performance_inference.md)启用高性能推理插件。

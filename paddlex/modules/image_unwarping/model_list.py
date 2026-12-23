@@ -12,6 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-MODELS = [
-    "UVDoc",
-]
+UVDOC_MODELS = ["UVDoc"]
+CZUR_DOC_DEWARP_MODELS = ["CzurDoc-Dewarp"]
+MODELS = UVDOC_MODELS + CZUR_DOC_DEWARP_MODELS

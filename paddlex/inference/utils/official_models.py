@@ -256,6 +256,7 @@ ALL_MODELS = [
     "Cascade-FasterRCNN-ResNet50-FPN",
     "Cascade-FasterRCNN-ResNet50-vd-SSLDv2-FPN",
     "UVDoc",
+    "CzurDoc-Dewarp",
     "DLinear",
     "NLinear",
     "RLinear",
@@ -440,6 +441,7 @@ OCR_MODELS = [
     "te_PP-OCRv3_mobile_rec",
     "UniMERNet",
     "UVDoc",
+    "CzurDoc-Dewarp",
     "arabic_PP-OCRv5_mobile_rec",
     "te_PP-OCRv5_mobile_rec",
     "ta_PP-OCRv5_mobile_rec",
@@ -475,6 +477,7 @@ SAFETENSORS_SUPPORTED_MODELS_WITH_SUFFIX: Set[str] = {
     "PP-OCRv5_server_rec",
     "PP-OCRv5_mobile_rec",
     "UVDoc",
+    "CzurDoc-Dewarp",
     "PP-Chart2Table",
     "eslav_PP-OCRv5_mobile_rec",
     "korean_PP-OCRv5_mobile_rec",
@@ -557,6 +560,32 @@ ONNX_SUPPORTED_MODELS: Set[str] = {
     "PP-OCRv6_small_rec",
     "PP-OCRv6_tiny_rec",
 }
+
+
+# These PaddleX packages share one upstream repository. Keep their cache keys
+# separate so a static model cannot be mistaken for a cached dynamic model.
+_CZUR_DOC_REPO = "CZUR-Research/czur_doc_dewarp"
+_HF_ONLY_PACKAGES = {
+    "CzurDoc-Dewarp": (
+        _CZUR_DOC_REPO,
+        ("inference.yml", "inference.json", "inference.pdiparams"),
+    ),
+    "CzurDoc-Dewarp_safetensors": (
+        _CZUR_DOC_REPO,
+        ("inference.yml", "model.safetensors"),
+    ),
+}
+
+
+def _has_model_file(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _is_cached_model(model_dir: Path) -> bool:
+    package = _HF_ONLY_PACKAGES.get(model_dir.name)
+    if package is None:
+        return model_dir.exists()
+    return all(_has_model_file(model_dir / name) for name in package[1])
 
 
 def _canonical_download_support_name(model_name: str) -> str:
@@ -783,6 +812,21 @@ class _HuggingFaceModelHoster(_BaseModelHoster):
     healthcheck_url = HUGGING_FACE_ENDPOINT
 
     def _download(self, model_name, save_dir):
+        if model_name in _HF_ONLY_PACKAGES:
+            repo_id, filenames = _HF_ONLY_PACKAGES[model_name]
+            for filename in filenames:
+                path = save_dir / filename
+                if _has_model_file(path):
+                    continue
+                hf_hub.hf_hub_download(
+                    repo_id=repo_id,
+                    filename=filename,
+                    local_dir=save_dir,
+                    endpoint=HUGGING_FACE_ENDPOINT,
+                    force_download=path.exists(),
+                )
+            return
+
         def _clone(local_dir):
             hf_hub.snapshot_download(
                 repo_id=f"PaddlePaddle/{model_name}",
@@ -947,7 +991,7 @@ class _ModelManager:
         model_dir = None
         for candidate_name in resolved_names:
             candidate_dir = self._save_dir / f"{candidate_name}"
-            if os.path.exists(candidate_dir):
+            if _is_cached_model(candidate_dir):
                 logging.info(
                     f"Model files already exist. Using cached files. To redownload, please delete the directory manually: `{candidate_dir}`."
                 )
@@ -959,7 +1003,7 @@ class _ModelManager:
             with filelock.FileLock(lock_path):
                 for candidate_name in resolved_names:
                     candidate_dir = self._save_dir / f"{candidate_name}"
-                    if os.path.exists(candidate_dir):
+                    if _is_cached_model(candidate_dir):
                         logging.info(
                             f"Model files already exist. Using cached files. To redownload, please delete the directory manually: `{candidate_dir}`."
                         )
@@ -967,6 +1011,11 @@ class _ModelManager:
                         break
 
                 if model_dir is None:
+                    # Only the upstream Hugging Face repository hosts these files.
+                    if resolved_names[0] in _HF_ONLY_PACKAGES:
+                        return _HuggingFaceModelHoster(self._save_dir).get_model(
+                            resolved_names[0]
+                        )
                     hosters = self._get_hosters()
                     if len(hosters) == 0:
                         msg = "No available model hosting platforms detected. Please check your network connection."
