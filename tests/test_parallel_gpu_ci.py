@@ -27,6 +27,11 @@ ADAPTER = runpy.run_path(str(ROOT / "tools/prepare_gpu_ci.py"))
 
 DRIVER = r"""
 BASE_PATH=$PWD/ci
+# Shorten only the supervisor poll. Keep the real delays in the slow
+# sibling test so it still requires the worker process group to be stopped.
+sleep() {
+    if [[ "$1" == 1 ]]; then command sleep 0.03; else command sleep "$@"; fi
+}
 get_device_list() { echo "$DEVICE_ID"; }
 func_parser_value() { echo "$1"; }
 check_pipeline() { echo "PIPE $1 $CUDA_VISIBLE_DEVICES $FIRST_ID"; }
