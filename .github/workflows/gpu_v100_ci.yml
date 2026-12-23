@@ -259,7 +259,8 @@ jobs:
               python -m pip install pytest '.[serving]'
               paths=(tests/inference/serving) ;;
             all)
-              python -m pip install pytest Markdown beautifulsoup4 '.[ocr,serving]' lightgbm
+              # This environment is discarded after pytest. Compile only imported modules.
+              python -m pip install --no-compile pytest Markdown beautifulsoup4 '.[ocr,serving]' lightgbm
               paths=(tests) ;;
             *) exit 1 ;;
           esac
