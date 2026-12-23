@@ -34,16 +34,29 @@ sleep() {
 }
 get_device_list() { echo "$DEVICE_ID"; }
 func_parser_value() { echo "$1"; }
-check_pipeline() { echo "PIPE $1 $CUDA_VISIBLE_DEVICES $FIRST_ID"; }
+check_pipeline() {
+    echo "PIPE $1 $CUDA_VISIBLE_DEVICES $FIRST_ID"
+    if [[ "$FAIL" == "$1" ]]; then exit 19; fi
+}
+run_command() {
+    echo "PREDICT $2 $CUDA_VISIBLE_DEVICES $FIRST_ID"
+    if [[ "$FAIL" == "$2" ]]; then exit 17; fi
+}
 train() {
     mode=train
     device_info=$(get_device_list)
+    if [[ $TEST_RANGE == inference ]]; then
+        offcial_model_predict_cmd=predict
+        run_command ${offcial_model_predict_cmd} ${module_name}
+        return
+    fi
     echo "TRAIN $module_name $CUDA_VISIBLE_DEVICES $device_info $FIRST_ID"
     if [[ "$FAIL" == "$DEVICE_ID" ]]; then exit 17; fi
 }
 echo INSTALL
 IFS=$' '
 black_list_file=black_list.txt
+echo "SOURCE ${PADDLE_PDX_MODEL_SOURCE:-unset}"
 for name in $MODULES; do
     lines=("$name")
     line_num=0
@@ -76,26 +89,34 @@ def configure(tmp_path, monkeypatch, pr="5313", scope="", devices="0,1"):
     return driver
 
 
-@pytest.mark.parametrize("fail", ["", "0", "1"])
-def test_workers(tmp_path, monkeypatch, fail):
-    driver = configure(tmp_path, monkeypatch)
+def run_workers(tmp_path, monkeypatch, scope, modules, pipelines, fail=""):
+    driver = configure(tmp_path, monkeypatch, scope=scope)
     (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
-    p = subprocess.run(
+    return subprocess.run(
         ["bash", str(driver)],
         cwd=tmp_path,
-        env=dict(
-            os.environ,
-            MODULES="image_classification semantic_segmentation text_detection ts_forecast",
-            PIPELINES="PP-StructureV3 OCR",
-            FAIL=fail,
-        ),
+        env=dict(os.environ, MODULES=modules, PIPELINES=pipelines, FAIL=fail),
         capture_output=True,
         text=True,
         timeout=15,
     )
+
+
+@pytest.mark.parametrize("fail", ["", "0", "1"])
+def test_workers(tmp_path, monkeypatch, fail):
+    monkeypatch.delenv("PADDLE_PDX_MODEL_SOURCE", raising=False)
+    p = run_workers(
+        tmp_path,
+        monkeypatch,
+        "",
+        "image_classification semantic_segmentation text_detection ts_forecast",
+        "PP-StructureV3 OCR",
+        fail,
+    )
     assert p.returncode == (17 if fail else 0), p.stdout
     assert p.stdout.count("INSTALL") == 1
     if not fail:
+        assert p.stdout.count("|SOURCE unset") == 2
         assert sorted(
             line
             for line in p.stdout.splitlines()
@@ -119,16 +140,7 @@ def test_workers(tmp_path, monkeypatch, fail):
     ],
 )
 def test_empty_worker_fails(tmp_path, monkeypatch, modules, pipelines):
-    driver = configure(tmp_path, monkeypatch)
-    (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
-    p = subprocess.run(
-        ["bash", str(driver)],
-        cwd=tmp_path,
-        env=dict(os.environ, MODULES=modules, PIPELINES=pipelines, FAIL=""),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    p = run_workers(tmp_path, monkeypatch, "", modules, pipelines)
     assert p.returncode == 1
 
 
@@ -136,14 +148,73 @@ def test_empty_worker_fails(tmp_path, monkeypatch, modules, pipelines):
     "pr,scope,devices",
     [
         ("", "", "0,1"),
-        ("123", "pipeline", "0,1"),
-        ("123", "inference", "0,1"),
+        ("", "pipeline", "0,1"),
+        ("", "inference", "0,1"),
+        ("123", "pipeline", "0"),
+        ("123", "inference", "0"),
+        ("123", "unknown", "0,1"),
         ("123", "", "0"),
     ],
 )
 def test_keep_serial_driver(tmp_path, monkeypatch, pr, scope, devices):
     assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == DRIVER
     assert not (tmp_path / "ci/gpu_suite.sh").exists()
+
+
+@pytest.mark.parametrize("scope", ["pipeline", "inference"])
+@pytest.mark.parametrize("source", [None, "modelscope"])
+def test_prediction_workers(tmp_path, monkeypatch, scope, source):
+    if source:
+        monkeypatch.setenv("PADDLE_PDX_MODEL_SOURCE", source)
+    else:
+        monkeypatch.delenv("PADDLE_PDX_MODEL_SOURCE", raising=False)
+    docs = "OCR PP-StructureV3 layout_parsing table_recognition seal_recognition formula_recognition doc_preprocessor"
+    others = "image_classification future_pipeline"
+    modules = "text_recognition image_classification"
+    p = run_workers(tmp_path, monkeypatch, scope, modules, f"{docs} {others}")
+    assert p.returncode == 0, p.stdout
+    assert p.stdout.count("INSTALL") == 1
+    assert p.stdout.count(f"|SOURCE {source or 'bos'}") == 2
+    assert "|TRAIN " not in p.stdout
+    expected = [f"GPU1|PIPE {case} 1 0" for case in others.split()]
+    lane = 0 if scope == "pipeline" else 1
+    expected.extend(f"GPU{lane}|PIPE {case} {lane} 0" for case in docs.split())
+    if scope == "inference":
+        expected.extend(f"GPU0|PREDICT {case} 0 0" for case in modules.split())
+    assert sorted(
+        line
+        for line in p.stdout.splitlines()
+        if "|PIPE " in line or "|PREDICT " in line
+    ) == sorted(expected)
+
+
+@pytest.mark.parametrize(
+    "scope,modules,pipelines,fail,status",
+    [
+        ("inference", "", "OCR", "", 1),
+        ("inference", "det", "", "", 1),
+        ("pipeline", "det", "OCR", "", 1),
+        ("pipeline", "det", "other", "", 1),
+        ("inference", "det", "OCR", "det", 17),
+        ("inference", "det", "OCR", "OCR", 19),
+        ("pipeline", "det", "OCR other", "OCR", 19),
+        ("pipeline", "det", "OCR other", "other", 19),
+    ],
+)
+def test_prediction_worker_failure(
+    tmp_path, monkeypatch, scope, modules, pipelines, fail, status
+):
+    p = run_workers(tmp_path, monkeypatch, scope, modules, pipelines, fail)
+    assert p.returncode == status, p.stdout
+
+
+def test_reject_prediction_driver_drift(tmp_path):
+    with pytest.raises(ValueError, match="Unexpected PaddleTest"):
+        ADAPTER["prepare_parallel"](
+            DRIVER.replace("offcial_model_predict_cmd", "new_command"),
+            tmp_path,
+            "inference",
+        )
 
 
 def test_reject_driver_drift(tmp_path):

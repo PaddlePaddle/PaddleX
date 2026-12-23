@@ -59,18 +59,20 @@ def configure_structure(ci):
     )
 
 
-def prepare_parallel(script, ci):
+def prepare_parallel(script, ci, scope=""):
     """Split only after installation and environment checks, inside the GPU container."""
     boundary = "IFS=$' '\nblack_list_file="
     module = 'module_name=$(func_parser_value "${lines[line_num]}")'
     train = "device_info=$(get_device_list)"
+    # Match PaddleTest's spelling. Count actual calls after the predict blacklist.
+    predict = "run_command ${offcial_model_predict_cmd} ${module_name}"
     pipeline = 'check_pipeline $pipeline_name "" "" $input'
     if script.count(boundary) != 1:
         raise ValueError("Unexpected PaddleTest driver layout: setup boundary")
     setup, suite = script.split(boundary)
     early_exit = "if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then"
     for section, markers in (
-        (setup, (train,)),
+        (setup, (train, predict) if scope == "inference" else (train,)),
         (suite, (module, pipeline, early_exit)),
     ):
         for marker in markers:
@@ -78,19 +80,34 @@ def prepare_parallel(script, ci):
                 raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
     # Leave batch sizes, dataset sizes, epochs, blacklists and all model checks
     # unchanged. Each module (including the dataset it rewrites) has one owner.
-    setup = setup.replace(
-        train,
-        train + '\n            if [[ "$mode" == train ]]; then ((train_count+=1)); fi',
-    )
+    if scope == "inference":
+        setup = setup.replace(
+            predict, predict + "\n                ((predict_count+=1))"
+        )
+    elif not scope:
+        setup = setup.replace(
+            train,
+            train
+            + '\n            if [[ "$mode" == train ]]; then ((train_count+=1)); fi',
+        )
     suite = (boundary + suite).replace(
         module, module + '\n            owns_module "$module_name" || continue'
     )
+    # Check model work before PaddleTest's early exit. For pipeline-only
+    # changes both workers must reach the pipeline loop and own a case.
+    if scope == "pipeline":
+        suite = suite.replace(
+            pipeline, 'owns_pipeline "$pipeline_name" || continue\n    ' + pipeline
+        )
+    else:
+        if scope == "inference":
+            guard = '(( DEVICE_ID == 1 || predict_count > 0 )) || { echo "ERROR: no official predictions ran"; exit 1; }'
+        else:
+            guard = (
+                '(( train_count > 0 )) || { echo "ERROR: no training ran"; exit 1; }'
+            )
+        suite = suite.replace(early_exit, guard + "\n" + early_exit)
     suite = suite.replace(pipeline, pipeline + "\n    ((pipeline_count+=1))")
-    # The upstream early exit for model-only runs must validate its work too.
-    suite = suite.replace(
-        early_exit,
-        '(( train_count > 0 )) || { echo "ERROR: no training ran"; exit 1; }\nif [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then',
-    )
     suite += (
         '\n(( pipeline_count > 0 )) || { echo "ERROR: no pipelines ran"; exit 1; }\n'
     )
@@ -133,16 +150,17 @@ def prepare(driver):
     configure_structure(driver.parent)
     script = prepare_driver(driver.read_text(encoding="utf-8"))
     # Manual dispatch keeps the original distributed regression path.
-    if (
-        os.environ.get("AGILE_PULL_ID")
-        and not os.environ.get("TEST_RANGE")
-        and os.environ.get("DEVICE_ID") == "0,1"
-    ):
-        if needs_distributed(os.environ.get("CI_BASE_SHA")):
-            print("GPU scope: distributed training regression")
-        else:
-            print("GPU scope: two single-GPU workers")
-            script = prepare_parallel(script, driver.parent)
+    scope = os.environ.get("TEST_RANGE", "")
+    if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
+        if scope in ("inference", "pipeline"):
+            print(f"GPU scope: two single-GPU workers ({scope})")
+            script = prepare_parallel(script, driver.parent, scope)
+        elif not scope:
+            if needs_distributed(os.environ.get("CI_BASE_SHA")):
+                print("GPU scope: distributed training regression")
+            else:
+                print("GPU scope: two single-GPU workers")
+                script = prepare_parallel(script, driver.parent)
     driver.write_text(script, encoding="utf-8")
 
 

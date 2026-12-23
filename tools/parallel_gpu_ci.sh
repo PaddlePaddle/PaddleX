@@ -18,9 +18,23 @@ set +x
 bash -n "$BASE_PATH/gpu_suite.sh" || exit 1
 
 owns_module() {
+    case "${TEST_RANGE:-}" in
+        pipeline) return 1 ;;
+        inference) [[ $DEVICE_ID == 0 ]]; return ;;
+    esac
     case "$1" in
         image_classification|semantic_segmentation) [[ $DEVICE_ID == 1 ]] ;;
         *) [[ $DEVICE_ID == 0 ]] ;;
+    esac
+}
+
+# Pipeline-only PRs keep the document models on one card so their
+# weights are downloaded once. New pipelines run on the other card.
+owns_pipeline() {
+    case "$1" in
+        OCR|PP-StructureV3|layout_parsing|table_recognition|seal_recognition|formula_recognition|doc_preprocessor)
+            [[ $DEVICE_ID == 0 ]] ;;
+        *) [[ $DEVICE_ID == 1 ]] ;;
     esac
 }
 
@@ -30,6 +44,12 @@ run_suite() (
     export CUDA_VISIBLE_DEVICES="$1" DEVICE_ID="$1"
     FIRST_ID=0
     LOCAL_RUN_WO_PIPLINE=$((1 - $1))
+    # Both pipeline workers need to reach the pipeline loop. In inference
+    # mode GPU 0 runs official predictions while GPU 1 runs all pipelines.
+    if [[ ${TEST_RANGE:-} == pipeline ]]; then LOCAL_RUN_WO_PIPLINE=0; fi
+    if [[ ${TEST_RANGE:-} == inference || ${TEST_RANGE:-} == pipeline ]]; then
+        export PADDLE_PDX_MODEL_SOURCE="${PADDLE_PDX_MODEL_SOURCE:-bos}"
+    fi
     MODULE_OUTPUT_PATH="$BASE_PATH/outputs/gpu$1"
     # Framework-specific downloaders also write directly under HOME.
     export HOME="$BASE_PATH/home-$1"
@@ -39,6 +59,7 @@ run_suite() (
     export TMPDIR="$BASE_PATH/tmp-$1"
     mkdir -p "$MODULE_OUTPUT_PATH" "$TMPDIR" "$XDG_CACHE_HOME" || exit 1
     train_count=0
+    predict_count=0
     pipeline_count=0
     set -x
     source "$BASE_PATH/gpu_suite.sh"
