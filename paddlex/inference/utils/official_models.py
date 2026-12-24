@@ -559,6 +559,14 @@ ONNX_SUPPORTED_MODELS: Set[str] = {
 }
 
 
+# Grid-output models must not share packages or caches with image-output models.
+_VERSIONED_PACKAGES = {
+    "UVDoc": "UVDoc_grid_v1",
+    "UVDoc_onnx": "UVDoc_grid_v1_onnx",
+}
+_ORIGINAL_PACKAGES = {v: k for k, v in _VERSIONED_PACKAGES.items()}
+
+
 def _canonical_download_support_name(model_name: str) -> str:
     if model_name in {"PaddleOCR-VL", "PaddleOCR-VL-0.9B"}:
         return "PaddleOCR-VL-0.9B"
@@ -701,6 +709,7 @@ class _BaseModelHoster(ABC):
         return model_name
 
     def supports_model(self, model_name):
+        model_name = _ORIGINAL_PACKAGES.get(model_name, model_name)
         if model_name in self.model_list:
             return True
         return self._strip_repo_suffix(model_name) in self.model_list
@@ -942,7 +951,9 @@ class _ModelManager:
         for candidate_name in model_names:
             if "PaddleOCR-VL" in candidate_name:
                 candidate_name = candidate_name.replace("-0.9B", "")
-            resolved_names.append(candidate_name)
+            resolved_names.append(
+                _VERSIONED_PACKAGES.get(candidate_name, candidate_name)
+            )
 
         model_dir = None
         for candidate_name in resolved_names:
