@@ -75,7 +75,8 @@ DISABLE_MODEL_SOURCE_CHECK = os.environ.get(
 )
 
 HUGGING_FACE_ENDPOINT = os.environ.get(
-    "PADDLE_PDX_HUGGING_FACE_ENDPOINT", "https://huggingface.co"
+    "PADDLE_PDX_HUGGING_FACE_ENDPOINT",
+    os.environ.get("HF_ENDPOINT", "https://huggingface.co"),
 )
 
 # Inference Benchmark

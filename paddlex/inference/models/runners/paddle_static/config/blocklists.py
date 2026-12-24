@@ -49,6 +49,8 @@ MKLDNN_BLOCKLIST = [
     "PP-FormulaNet-S",
     "UniMERNet",
     "UVDoc",
+    # oneDNN produces incorrect UV coordinates on 3.2 and fails on 3.3.
+    "CzurDoc-Dewarp",
     "Cascade-MaskRCNN-ResNet50-FPN",
     "Cascade-MaskRCNN-ResNet50-vd-SSLDv2-FPN",
     "Mask-RT-DETR-M",

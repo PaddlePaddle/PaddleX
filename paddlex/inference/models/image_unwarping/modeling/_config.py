@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from dataclasses import dataclass
+from typing import Tuple
+
 from ...common.transformers.transformers import PretrainedConfig
 
 DEFAULT_BACKBONE_CONFIG = {
@@ -107,3 +110,20 @@ class UVDocConfig(PretrainedConfig):
             self.backbone_config = backbone_config
         else:
             self.backbone_config = UVDocBackboneConfig(**DEFAULT_BACKBONE_CONFIG)
+
+
+@dataclass(frozen=True)
+class CzurDocDewarpConfig:
+    """Architecture of the CZUR-Research/czur_doc_dewarp checkpoint."""
+
+    input_size: int = 512
+    uv_size: int = 128
+    backbone_dims: Tuple[int, ...] = (68, 136, 272, 544)
+    backbone_depths: Tuple[int, ...] = (3, 3, 9, 3)
+    unet_channels: Tuple[int, ...] = (96, 192, 384, 384)
+    encoder_token_dim: int = 768
+    decoder_embed_dim: int = 512
+    decoder_depth: int = 2
+    decoder_num_heads: int = 16
+    decoder_local_kernel: int = 3
+    patch_size: int = 16

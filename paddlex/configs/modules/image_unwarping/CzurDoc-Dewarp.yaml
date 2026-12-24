@@ -1,0 +1,10 @@
+Global:
+  model: CzurDoc-Dewarp
+  mode: predict
+  device: gpu:0
+  output: "output"
+
+Predict:
+  batch_size: 1
+  model_dir: null
+  input: "doc_test.jpg"

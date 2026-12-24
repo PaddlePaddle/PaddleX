@@ -5,11 +5,12 @@ comments: true
 # Text Image Unwarping Module Tutorial
 
 ## I. Overview
-The primary purpose of Text Image Unwarping is to perform geometric transformations on images in order to correct issues such as document distortion, tilt, perspective deformation, etc., enabling more accurate recognition by subsequent text recognition modules.
+
+The text image unwarping module corrects page curvature, skew, and perspective distortion before text recognition. It offers two independent models, `UVDoc` and `CzurDoc-Dewarp`. Use `model_name` to select the model and `engine` to select the inference engine.
 
 ## II. Supported Model List
 
-> The inference time only includes the model inference time and does not include the time for pre- or post-processing.
+> Inference times exclude preprocessing and postprocessing. A dash (`-`) indicates that no benchmark result is available.
 
 <table>
 <thead>
@@ -32,10 +33,19 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
 <td>30.3</td>
 <td>High-accuracy text image rectification model</td>
 </tr>
+<tr>
+<td>CzurDoc-Dewarp</td>
+<td><a href="https://huggingface.co/CZUR-Research/czur_doc_dewarp/tree/main">Static graph model</a> / <a href="https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/model.safetensors">Dynamic graph weights</a></td>
+<td>-</td>
+<td>- / -</td>
+<td>- / -</td>
+<td>99.4 (static graph) / 99.0 (dynamic graph)</td>
+<td>Flattens curved book pages and other cropped documents. Preserves the input dimensions and fills out-of-bounds areas with white.</td>
+</tr>
 </tbody>
 </table>
 
-<strong>Test Environment Description:</strong>
+<strong>UVDoc Test Environment</strong>
 
   <ul>
       <li><b>Performance Test Environment</b>
@@ -53,7 +63,6 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
                       <li>Ubuntu 20.04 / CUDA 11.8 / cuDNN 8.9 / TensorRT 8.6.1.6</li>
                       <li>paddlepaddle 3.0.0 / paddlex 3.0.3</li>
                   </ul>
-              </li>
               </li>
           </ul>
       </li>
@@ -86,43 +95,80 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
 </table>
 
 ## III. Quick Integration
-> ❗ Before quick integration, please install the PaddleX wheel package. For detailed instructions, refer to the [PaddleX Local Installation Guide](../../../installation/installation.en.md)
 
-Just a few lines of code can complete the inference of the Text Image Unwarping module, allowing you to easily switch between models under this module. You can also integrate the model inference of the the Text Image Unwarping module into your project.
+Follow the [PaddleX Local Installation Guide](../../../installation/installation.en.md) and save the [sample image](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg) as `doc_test.jpg`. You can run either example independently.
 
-Before running the following code, please download the [demo image](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg) to your local machine.
+### UVDoc
+
+PaddleX downloads the `UVDoc` model files automatically. It checks Hugging Face first by default. Set the `PADDLE_PDX_MODEL_SOURCE` environment variable to `huggingface`, `aistudio`, `bos`, or `modelscope` to choose a preferred source.
 
 ```python
 from paddlex import create_model
+
 model = create_model(model_name="UVDoc")
-output = model.predict("doc_test.jpg", batch_size=1)
-for res in output:
+for res in model.predict("doc_test.jpg", batch_size=1):
     res.print()
-    res.save_to_img(save_path="./output/")
-    res.save_to_json(save_path="./output/res.json")
+    res.save_to_img(save_path="./output/UVDoc.png")
 ```
 
-<b>Note: </b>The official models would be download from HuggingFace by first. PaddleX also support to specify the preferred source by setting the environment variable `PADDLE_PDX_MODEL_SOURCE`. The supported values are `huggingface`, `aistudio`, `bos`, and `modelscope`. For example, to prioritize using `bos`, set: `PADDLE_PDX_MODEL_SOURCE="bos"`.
+### CzurDoc-Dewarp
 
-After running, the result obtained is:
+`CzurDoc-Dewarp` flattens pages without automatic cropping or appearance enhancement. If the photo includes background around the page, crop it to the page boundaries first.
+
+On first use, PaddleX downloads the files for the selected engine from [CZUR-Research/czur_doc_dewarp](https://huggingface.co/CZUR-Research/czur_doc_dewarp) on Hugging Face. Later runs reuse the cache. PaddleX uses the static graph by default.
+
+```python
+from paddlex import create_model
+
+model = create_model(model_name="CzurDoc-Dewarp")
+for res in model.predict("doc_test.jpg", batch_size=1):
+    res.print()
+    res.save_to_img(save_path="./output/CzurDoc-Dewarp.png")
+```
+
+For dynamic graph inference, install `safetensors` and set `engine="paddle_dynamic"` in `create_model()`. PaddleX caches the static graph in `~/.paddlex/official_models/CzurDoc-Dewarp` and the dynamic weights in `~/.paddlex/official_models/CzurDoc-Dewarp_safetensors`. Set `PADDLE_PDX_CACHE_HOME` to change the cache root.
+
+For offline deployment, click the filenames in the table and save the files for your engine in the same directory.
+
+| Inference engine | Required files |
+| --- | --- |
+| Paddle static graph (`paddle_static`) | [`inference.yml`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.yml), [`inference.json`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.json), [`inference.pdiparams`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.pdiparams) |
+| Paddle dynamic graph (`paddle_dynamic`) | [`inference.yml`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/inference.yml), [`model.safetensors`](https://huggingface.co/CZUR-Research/czur_doc_dewarp/resolve/main/model.safetensors) |
+
+You can also run the Hugging Face CLI command for your chosen engine.
 
 ```bash
-{'res': "{'input_path': 'doc_test.jpg', 'doctr_img': '...'}"}
+# Paddle static graph
+hf download CZUR-Research/czur_doc_dewarp inference.yml inference.json inference.pdiparams \
+    --local-dir output/CzurDoc-Dewarp
+
+# Paddle dynamic graph
+hf download CZUR-Research/czur_doc_dewarp inference.yml model.safetensors \
+    --local-dir output/CzurDoc-Dewarp
 ```
 
-The meanings of the running result parameters are as follows:
-- `input_path`: Indicates the path of the input image to be corrected.
-- `doctr_img`: Indicates the result of the corrected image. Since there is too much data to print directly, `...` is used here as a placeholder. The prediction result can be saved as an image through `res.save_to_img()` and as a JSON file through `res.save_to_json()`.
+Set `model_dir="output/CzurDoc-Dewarp"` in `create_model()` to load the local files. When both formats are present, PaddleX selects the static graph by default.
 
-The visualization image is as follows:
+### Inference Results
+
+Both models return the same fields. For the sample image, `res.print()` displays the following output.
+
+```text
+{'res': {'input_path': 'doc_test.jpg', 'page_index': None, 'doctr_img': '...'}}
+```
+
+- `input_path` is the path to the input image.
+- `page_index` is the page index. It is `None` for a single image.
+- `res["doctr_img"]` contains the rectified RGB image. The printed result uses `...` to omit the pixel data. Call `res.save_to_img()` to save the image or `res.save_to_json()` to save the prediction as JSON.
+
+The following image shows the `UVDoc` result for the sample input.
 
 <img src="https://raw.githubusercontent.com/cuicheng01/PaddleX_doc_images/refs/heads/main/images/modules/image_unwarp/doc_test_res.jpg">
 
-Note: Due to network issues, the above URL may not be successfully parsed. If you need the content of this webpage, please check the validity of the link and try again. Alternatively, if parsing this link is not necessary for your question, please proceed with other questions.
+### API Reference
 
-Relevant methods, parameters, and explanations are as follows:
+Use the following parameters to configure the model in `create_model()`.
 
-* `create_model` instantiates an image correction model (here using `UVDoc` as an example). The specific explanation is as follows:
 <table>
 <thead>
 <tr>
@@ -135,28 +181,28 @@ Relevant methods, parameters, and explanations are as follows:
 </thead>
 <tr>
 <td><code>model_name</code></td>
-<td>Name of the model</td>
+<td>Model name (required)</td>
 <td><code>str</code></td>
-<td>All model names supported by PaddleX</td>
+<td><code>UVDoc</code>, <code>CzurDoc-Dewarp</code></td>
 <td>None</td>
 </tr>
 <tr>
 <td><code>model_dir</code></td>
-<td>Path to store the model</td>
-<td><code>str</code></td>
-<td>None</td>
-<td>None</td>
+<td>Model directory</td>
+<td><code>str | None</code></td>
+<td>Omit to download and cache the selected model automatically. For local models, specify the directory containing <code>inference.yml</code> and the files for the selected engine.</td>
+<td><code>None</code></td>
 </tr>
 <tr>
 <td><code>device</code></td>
 <td>The device used for model inference</td>
-<td><code>str</code></td>
-<td>It supports specifying specific GPU card numbers, such as "gpu:0", other hardware card numbers, such as "npu:0", or CPU, such as "cpu".</td>
-<td><code>gpu:0</code></td>
+<td><code>str | None</code></td>
+<td>For example, <code>gpu:0</code> or <code>cpu</code>. If omitted, the inference engine selects the device.</td>
+<td><code>None</code></td>
 </tr>
 <tr>
 <td><code>use_hpip</code></td>
-<td>Whether to enable the high-performance inference plugin</td>
+<td>Enable the high-performance inference plugin (<code>UVDoc</code> only)</td>
 <td><code>bool</code></td>
 <td>None</td>
 <td><code>False</code></td>
@@ -172,7 +218,7 @@ Relevant methods, parameters, and explanations are as follows:
 <td><code>engine</code></td>
 <td>Inference engine</td>
 <td><code>str | None</code></td>
-<td>Optional <code>paddle</code>, <code>paddle_static</code>, <code>paddle_dynamic</code>, <code>hpi</code>, <code>flexible</code>, <code>transformers</code>.</td>
+<td>Both models support <code>paddle</code> (automatic selection), <code>paddle_static</code>, and <code>paddle_dynamic</code>. <code>UVDoc</code> also supports <code>hpi</code>, <code>onnxruntime</code>, and <code>transformers</code>.</td>
 <td><code>None</code></td>
 </tr>
 <tr>
@@ -191,7 +237,7 @@ Relevant methods, parameters, and explanations are as follows:
 </tr>
 </table>
 
-* The `model_name` must be specified. After specifying `model_name`, the default model parameters built into PaddleX will be used. If `model_dir` is specified, the user-defined model will be used.
+To select the unwarping model in the document preprocessing pipeline, set `model_name` and `model_dir` under `SubModules.DocUnwarping`.
 
 * The `predict()` method of the image correction model is called for inference prediction. The parameters of the `predict()` method are `input` and `batch_size`, with specific explanations as follows:
 
@@ -211,7 +257,7 @@ Relevant methods, parameters, and explanations are as follows:
 <td><code>Python Var</code>/<code>str</code>/<code>dict</code>/<code>list</code></td>
 <td>
 <ul>
-  <li><b>Python variable</b>, such as image data represented by <code>numpy.ndarray</code></li>
+  <li><b>Python variable</b>, such as a <code>numpy.ndarray</code> image. For <code>CzurDoc-Dewarp</code>, supply a BGR <code>uint8</code> array.</li>
   <li><b>File path</b>, such as the local path of an image file: <code>/root/data/img.jpg</code></li>
   <li><b>URL link</b>, such as the network URL of an image file: <a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/general_ocr_rec_001.png">Example</a></li>
   <li><b>List</b>, the elements of the list should be of the above-mentioned data types, such as <code>[numpy.ndarray, numpy.ndarray]</code>, <code>[\"/root/data/img1.jpg\", \"/root/data/img2.jpg\"]</code>, <code>[\"/root/data1\", \"/root/data2\"]</code></li>
@@ -316,4 +362,4 @@ For more information on using PaddleX's single-model inference API, refer to the
 
 The current module temporarily does not support fine-tuning training and only supports inference integration. Fine-tuning training for this module is planned to be supported in the future.
 
-You can also use the PaddleX high-performance inference plugin to optimize the inference process of your model and further improve efficiency. For detailed procedures, please refer to the [PaddleX High-Performance Inference Guide](../../../pipeline_deploy/high_performance_inference.en.md).
+For `UVDoc`, see the [PaddleX High-Performance Inference Guide](../../../pipeline_deploy/high_performance_inference.en.md) to enable the high-performance inference plugin.
