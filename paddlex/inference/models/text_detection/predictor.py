@@ -127,6 +127,7 @@ class TextDetRunnerPredictor(RunnerPredictor):
         box_thresh: Union[float, None] = None,
         unclip_ratio: Union[float, None] = None,
         max_side_limit: Union[int, None] = None,
+        max_candidates: Union[int, None] = None,
     ):
 
         batch_raw_imgs = self.pre_tfs["Read"](imgs=batch_data.instances)
@@ -149,6 +150,7 @@ class TextDetRunnerPredictor(RunnerPredictor):
             thresh=thresh or self.thresh,
             box_thresh=box_thresh or self.box_thresh,
             unclip_ratio=unclip_ratio or self.unclip_ratio,
+            max_candidates=max_candidates,
         )
         return {
             "input_path": batch_data.input_paths,
