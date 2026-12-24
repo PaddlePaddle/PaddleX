@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict, Final, List, Optional, Tuple, Union
+from typing import Dict, Final, List, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing_extensions import Annotated, Literal
@@ -20,6 +20,7 @@ from typing_extensions import Annotated, Literal
 from ..infra.models import DataInfo, PrimaryOperations
 from .shared import ocr
 from .shared.export import DocumentExports, OutputFormatsMixin
+from .shared.layout import LayoutMergeBboxesMode, LayoutThreshold, LayoutUnclipRatio
 
 __all__ = [
     "INFER_ENDPOINT",
@@ -50,10 +51,10 @@ class InferRequest(OutputFormatsMixin, ocr.BaseInferRequest):
     useChartRecognition: Optional[bool] = None
     useSealRecognition: Optional[bool] = None
     useOcrForImageBlock: Optional[bool] = None
-    layoutThreshold: Optional[Union[float, dict]] = None
+    layoutThreshold: Optional[LayoutThreshold] = None
     layoutNms: Optional[bool] = None
-    layoutUnclipRatio: Optional[Union[float, Tuple[float, float], dict]] = None
-    layoutMergeBboxesMode: Optional[Union[str, dict]] = None
+    layoutUnclipRatio: Optional[LayoutUnclipRatio] = None
+    layoutMergeBboxesMode: Optional[LayoutMergeBboxesMode] = None
     layoutShapeMode: Literal["rect", "quad", "poly", "auto"] = "auto"
     layoutSplitFormula: Optional[bool] = None
     useCropMargin: Optional[bool] = None
