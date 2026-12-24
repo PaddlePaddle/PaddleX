@@ -26,6 +26,7 @@ from pathlib import Path
 
 
 COVERAGE_ERRORS = {
+    "ERROR: GPU selection mismatch": "selection",
     "ERROR: no training ran": "training",
     "ERROR: no official predictions ran": "predictions",
     "ERROR: no pipelines ran": "pipelines",
@@ -242,6 +243,7 @@ class ContainerReport:
         self.gpus = {}
         self.exits = {}
         self.stages = {}
+        self.selection = {}
 
     def setup_timings(self):
         # Use PaddleTest's shell trace. Count retries in the original phase.
@@ -278,11 +280,18 @@ class ContainerReport:
             print(line, flush=True)
             return
         if line in (
+            "GPU selection unavailable in PaddleTest. Keeping the original scope.",
             "GPU scope: distributed training regression",
             "GPU scope: two single-GPU workers",
         ):
             print(line, flush=True)
         if not self.gpus and self.setup.label == "PaddleTest":
+            selected = re.fullmatch(
+                r"GPU (modules|pipelines): ([A-Za-z0-9_,-]{1,400})", line
+            )
+            if selected and selected[1] not in self.selection:
+                self.selection[selected[1]] = selected[2]
+                print(line, flush=True)
             if line == "+ pip uninstall paddlepaddle -y":
                 self.stages.setdefault("Paddle", time.monotonic())
             elif line.startswith("+ eval pip install -e "):
@@ -297,6 +306,8 @@ class ContainerReport:
         self.setup.feed(line)
 
     def finish(self, status, summary):
+        for kind, names in self.selection.items():
+            print(f"Selected {kind} — `{names}`\n", file=summary)
         if not self.gpus:
             self.setup.finish(status, summary)
             return

@@ -611,3 +611,20 @@ def test_paddletest_enables_structure_with_or_without_upstream_exclusion(tmp_pat
     for _ in range(2):
         configure(tmp_path)
         assert blocklist.read_text() == other
+
+
+@pytest.mark.parametrize(
+    "actual,success",
+    [("a\nb\n", True), ("b\n", False), ("a\na\nb\n", False), ("", False)],
+)
+def test_selected_gpu_inventory(tmp_path, actual, success):
+    step = next(
+        step for step in JOBS["CI_GPU"]["steps"] if step["name"] == "Run CI unittest"
+    )
+    check = step["run"].split("bash ci/ci_run.sh\n")[1].split("'")[0]
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    (ci / "gpu_expected").write_text("a\nb\n")
+    (ci / "gpu_completed").write_text(actual)
+    result = subprocess.run(["bash", "-ec", check], cwd=tmp_path)
+    assert (result.returncode == 0) == success

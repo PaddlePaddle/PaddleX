@@ -31,6 +31,16 @@ owns_module() {
 # Pipeline-only PRs keep the document models on one card so their
 # weights are downloaded once. New pipelines run on the other card.
 owns_pipeline() {
+    # A selected set can consist entirely of document pipelines. Give
+    # PP-StructureV3 its own worker and keep the remaining cases together.
+    if [[ -f "$BASE_PATH/gpu_expected" ]]; then
+        if [[ $1 == PP-StructureV3 ]]; then
+            [[ $DEVICE_ID == 0 ]]
+        else
+            [[ $DEVICE_ID == 1 ]]
+        fi
+        return
+    fi
     case "$1" in
         OCR|PP-StructureV3|layout_parsing|table_recognition|seal_recognition|formula_recognition|doc_preprocessor)
             [[ $DEVICE_ID == 0 ]] ;;

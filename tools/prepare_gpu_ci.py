@@ -144,18 +144,213 @@ def prepare_parallel(script, ci, scope=""):
     return setup + 'source "$BASE_PATH/../tools/parallel_gpu_ci.sh"\n'
 
 
-def needs_distributed(base):
+# Use PaddleTest module IDs. Keep all the PR models in each selected module
+# and include downstream pipelines, even when their directory names differ.
+_TABLE = {"table_recognition", "layout_parsing"}
+_OCR = _TABLE | {"OCR", "seal_recognition"}
+CONSUMERS = {
+    "text_detection": _OCR,
+    "text_recognition": _OCR,
+    "table_structure_recognition": _TABLE,
+    # MLClasPredictor inherits ClasRunnerPredictor. Document orientation
+    # and table classification also use the image classification models.
+    "image_classification": _OCR
+    | {
+        "image_classification",
+        "image_multilabel_classification",
+        "pedestrian_attribute_recognition",
+        "vehicle_attribute_recognition",
+        "formula_recognition",
+    },
+    "semantic_segmentation": {"semantic_segmentation"},
+    "ts_forecast": {"ts_forecast"},
+    "ts_classification": {"ts_classification"},
+    "ts_anomaly_detection": {"ts_anomaly_detection"},
+}
+PIPELINES = {
+    "table_recognition": _TABLE,
+    "formula_recognition": {"formula_recognition", "layout_parsing"},
+    "seal_recognition": {"seal_recognition", "layout_parsing"},
+    "image_classification": {"image_classification"},
+    "image_multilabel_classification": {"image_multilabel_classification"},
+    "semantic_segmentation": {"semantic_segmentation"},
+    "ts_forecasting": {"ts_forecast"},
+    "ts_anomaly_detection": {"ts_anomaly_detection"},
+    "ts_classification": {"ts_classification"},
+}
+
+
+def select_cases(paths, scope):
+    """Narrow only within the hosted plan. Any unaccounted path vetoes selection."""
+    if scope not in ("", "inference", "pipeline"):
+        return
+    modules, pipelines, configs = set(), {"PP-StructureV3"}, set()
+    paired, tests = set(), set()
+    for path in paths:
+        if path.endswith(".md"):
+            continue
+        if "distributed" in path or "launch" in path:
+            return
+        if not scope:
+            config = re.fullmatch(r"paddlex/configs/modules/([^/]+)/[^/]+\.yaml", path)
+            source = re.fullmatch(r"(?:paddlex|tests)/modules/([^/]+)/.+\.py", path)
+            if config:
+                configs.add(path)
+                module = config[1]
+            elif source:
+                module = source[1]
+                if module == "table_recognition":
+                    module = "table_structure_recognition"
+            else:
+                return
+        else:
+            config = re.fullmatch(r"paddlex/configs/pipelines/([^/]+)\.yaml", path)
+            if config:
+                name = "ts_forecasting" if config[1] == "ts_forecast" else config[1]
+                if name not in PIPELINES or config[1] not in PIPELINES[name]:
+                    return
+                pipelines.update(PIPELINES[name])
+                continue
+            entry = re.fullmatch(
+                r"(paddlex/inference|tests(?:/inference)?)/(models|pipelines)/([^/]+)/(.+\.py)",
+                path,
+            )
+            if not entry:
+                # Flat tests must accompany their matching source directory.
+                if re.fullmatch(
+                    r"tests/(?:inference/)?(?:models|pipelines)/test_\w+\.py", path
+                ):
+                    tests.add(path.split("/")[-2] + "/" + Path(path).stem[5:])
+                    continue
+                return
+            root, kind, name, file = entry.groups()
+            if root == "paddlex/inference":
+                paired.add(f"{kind}/{name}")
+            if kind == "pipelines":
+                if name not in PIPELINES:
+                    return
+                pipelines.update(PIPELINES[name])
+                continue
+            # Classification backbones also feed detection, OCR and tables.
+            if scope != "inference" or (
+                name == "image_classification" and file.startswith("modeling/")
+            ):
+                return
+            module = "ts_forecast" if name == "ts_forecasting" else name
+
+        if module not in CONSUMERS:
+            return
+        modules.add(module)
+        pipelines.update(CONSUMERS[module])
+
+    for test in tests:
+        if not any(test == name or test.startswith(name + "_") for name in paired):
+            return
+    if modules or (scope == "pipeline" and len(pipelines) > 1):
+        return modules, pipelines, configs
+
+
+def restrict_cases(script, ci, scope, selection):
+    """Filter at the two PaddleTest loops and require actual completed cases."""
+    modules, pipelines, configs = selection
+    blocked = set((ci / "black_list.txt").read_text().splitlines())
+    expected = {"pipeline/" + name for name in pipelines}
+    predictions, included = set(), set()
+    for line in (ci / "pr_list.txt").read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        item = re.fullmatch(
+            r"config_path:(paddlex/configs/modules/([^/]+)/([^/]+)\.yaml)", line
+        )
+        if not item:
+            raise ValueError("Unexpected PaddleTest pr_list.txt format")
+        path, module, model = item.groups()
+        if module not in modules or "All:" + model in blocked:
+            continue
+        included.add(path)
+        if "Predict:" + model not in blocked:
+            predictions.add(module)
+            expected.add(f"{module}/{model}/predict")
+        if not scope:
+            expected.add(f"{module}/dataset")
+            for phase in ("train", "evaluate", "export"):
+                expected.add(f"{module}/{model}/{phase}")
+
+    # An unlisted config cannot be covered by a different model in its module.
+    if configs - included or predictions != modules:
+        print("GPU selection unavailable in PaddleTest. Keeping the original scope.")
+        return script
+
+    def replace_once(text, marker, replacement):
+        if text.count(marker) != 1:
+            raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
+        return text.replace(marker, replacement)
+
+    def record(text, marker, case):
+        return replace_once(
+            text,
+            marker,
+            marker + f'\n    echo "{case}" >> "$BASE_PATH/gpu_completed" || exit 1',
+        )
+
+    if modules:
+        module = 'module_name=$(func_parser_value "${lines[line_num]}")'
+        allowed = "|".join(sorted(modules))
+        script = replace_once(
+            script,
+            module,
+            module
+            + f'\n            case "$module_name" in {allowed}) ;; *) continue ;; esac',
+        )
+        if not scope:
+            script = record(
+                script,
+                "run_command ${check_dataset_cmd} ${module_name}",
+                "$module_name/dataset",
+            )
+            script = record(
+                script,
+                "run_command ${run_mode_cmd} ${module_name}",
+                "$module_name/$model_name/$mode",
+            )
+        else:
+            script = record(
+                script,
+                "run_command ${offcial_model_predict_cmd} ${module_name}",
+                "$module_name/$model_name/predict",
+            )
+
+    call = 'check_pipeline $pipeline_name "" "" $input'
+    allowed = "|".join(sorted(pipelines))
+    script = replace_once(
+        script,
+        call,
+        f'case "$pipeline_name" in {allowed}) ;; *) continue ;; esac\n    ' + call,
+    )
+    script = record(script, call, "pipeline/$pipeline_name")
+    (ci / "gpu_expected").write_text("\n".join(sorted(expected)) + "\n")
+    (ci / "gpu_completed").write_text("")
+    for kind, names in (("modules", modules), ("pipelines", pipelines)):
+        if names:
+            print(f"GPU {kind}: {','.join(sorted(names))}")
+    return script
+
+
+def changed_paths(base):
     # Check the merge commit against its first parent, including both paths
     # of renames. Retain distributed coverage if the comparison is unavailable.
     if not base or not re.fullmatch(r"[a-f0-9]{40}", base):
-        return True
+        return []
     try:
         diff = subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"]
         )
     except (OSError, subprocess.CalledProcessError):
-        return True
-    paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
+        return []
+    return [os.fsdecode(p) for p in diff.split(b"\0") if p]
+
+
+def needs_distributed(paths):
     return not paths or any(
         path.startswith(
             (
@@ -181,7 +376,11 @@ def prepare(driver):
     # Manual dispatch keeps the original distributed regression path.
     scope = os.environ.get("TEST_RANGE", "")
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
-        if not scope and needs_distributed(os.environ.get("CI_BASE_SHA")):
+        paths = changed_paths(os.environ.get("CI_BASE_SHA"))
+        selection = select_cases(paths, scope)
+        if selection:
+            script = restrict_cases(script, driver.parent, scope, selection)
+        if not scope and needs_distributed(paths):
             print("GPU scope: distributed training regression")
         elif scope in ("", "inference", "pipeline"):
             # The console reporter matches this line exactly. The plan shows the scope.
