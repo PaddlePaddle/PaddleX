@@ -224,6 +224,15 @@ register_model_info(
 
 register_model_info(
     {
+        "model_name": "MetaCLIP_B_16",
+        "suite": "Cls",
+        "config_path": osp.join(PDX_CONFIG_DIR, "MetaCLIP_B_16.yaml"),
+        "supported_apis": ["train", "evaluate", "predict", "export"],
+    }
+)
+
+register_model_info(
+    {
         "model_name": "CLIP_vit_large_patch14_224",
         "suite": "Cls",
         "config_path": osp.join(PDX_CONFIG_DIR, "CLIP_vit_large_patch14_224.yaml"),
