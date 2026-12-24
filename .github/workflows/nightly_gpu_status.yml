@@ -1,0 +1,73 @@
+name: Report nightly GPU regression
+
+on:
+  workflow_run:
+    workflows: [CI_GPU]
+    branches: [develop]
+    types: [requested, in_progress, completed]
+
+permissions: {}
+
+jobs:
+  report:
+    # Manual develop dispatches count towards the same nightly regression.
+    if: >-
+      github.repository == 'PaddlePaddle/PaddleX' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/gpu_v100_ci.yml'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      statuses: write
+    concurrency:
+      group: nightly-gpu-status-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      # Never check out code or download artifacts with the status token.
+      - name: Publish the full regression result on the tested commit
+        shell: python3 -I -S {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import subprocess
+
+          repo = "PaddlePaddle/PaddleX"
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+              event = json.load(f)["workflow_run"]
+          # GITHUB_SHA can already point at a newer develop revision.
+          sha = event["head_sha"]
+
+          # Refresh inside the per-commit lock. A delayed start or cancellation
+          # must not overwrite a completed run or a newer retry.
+          runs = json.loads(subprocess.check_output([
+              "gh", "api", "--method", "GET", f"repos/{repo}/actions/workflows/gpu_v100_ci.yml/runs",
+              "-f", "event=workflow_dispatch", "-f", "branch=develop",
+              "-f", f"head_sha={sha}", "-f", "per_page=1",
+          ]))["workflow_runs"]
+          for item in [event, *runs]:
+              if (item["head_sha"], item["event"], item["head_branch"]) != (sha, "workflow_dispatch", "develop"):
+                  raise SystemExit("Unexpected regression target")
+
+          # A new dispatch, rerun or completion can arrive before the list endpoint updates.
+          def revision(item):
+              return (item["run_number"], item["run_attempt"], item["status"] == "completed")
+
+          run = max([*runs, event], key=revision)
+          if run["status"] == "completed":
+              result = run["conclusion"] or "unknown"
+              state = {"success": "success", "failure": "failure"}.get(result, "error")
+          else:
+              result, state = run["status"], "pending"
+
+          url = f"https://github.com/{repo}/actions/runs/{run['id']}"
+          print(f"{sha} {state} ({result}) {url}", flush=True)
+          subprocess.run([
+              "gh", "api", "--method", "POST", f"repos/{repo}/statuses/{sha}", "--silent",
+              "-f", "context=Nightly / GPU Regression", "-f", f"state={state}",
+              "-f", f"description=Full GPU regression {result.replace('_', ' ')}",
+              "-f", f"target_url={url}",
+          ], check=True)

@@ -59,7 +59,7 @@ def dispatch(tmp_path, monkeypatch):
         busy=None,
         head=TARGET,
         actual=TARGET,
-        fail=False
+        fail=False,
     ):
         calls = []
         workflow = "repos/PaddlePaddle/PaddleX/actions/workflows/gpu_v100_ci.yml"
@@ -147,3 +147,127 @@ def test_fail_on_api_error_or_moved_revision(dispatch):
         dispatch(fail=True)
     with pytest.raises(SystemExit, match="differs"):
         dispatch(actual=PREVIOUS)
+
+
+STATUS = yaml.safe_load((WORKFLOWS / "nightly_gpu_status.yml").read_text())
+REPORT = STATUS["jobs"]["report"]
+
+
+def test_status_only_follows_upstream_full_regressions():
+    gpu = yaml.safe_load((WORKFLOWS / "gpu_v100_ci.yml").read_text())
+    assert STATUS[True] == {
+        "workflow_run": {
+            "workflows": [gpu["name"]],
+            "branches": ["develop"],
+            "types": ["requested", "in_progress", "completed"],
+        }
+    }
+    assert "github.repository == 'PaddlePaddle/PaddleX'" in REPORT["if"]
+    assert "workflow_run.event == 'workflow_dispatch'" in REPORT["if"]
+    assert "workflow_run.head_repository.full_name == github.repository" in REPORT["if"]
+    assert "workflow_run.path == '.github/workflows/gpu_v100_ci.yml'" in REPORT["if"]
+    assert REPORT["permissions"] == {"actions": "read", "statuses": "write"}
+    assert REPORT["runs-on"] == "ubuntu-24.04"
+    assert "workflow_run.head_sha" in REPORT["concurrency"]["group"]
+    assert len(REPORT["steps"]) == 1 and "uses" not in REPORT["steps"][0]
+
+
+@pytest.fixture
+def publish(tmp_path, monkeypatch):
+    event_path = tmp_path / "event.json"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("GITHUB_SHA", TARGET)
+    repo = "repos/PaddlePaddle/PaddleX"
+    run = dict(
+        id=42,
+        run_number=10,
+        run_attempt=1,
+        head_sha=PREVIOUS,
+        head_branch="develop",
+        event="workflow_dispatch",
+        status="in_progress",
+        conclusion=None,
+    )
+
+    def execute(event, latest):
+        event_path.write_text(json.dumps({"workflow_run": {**run, **event}}))
+        calls = []
+
+        def get(args):
+            assert args[:5] == [
+                "gh",
+                "api",
+                "--method",
+                "GET",
+                f"{repo}/actions/workflows/gpu_v100_ci.yml/runs",
+            ]
+            assert set(args[6::2]) == {
+                "event=workflow_dispatch",
+                "branch=develop",
+                f"head_sha={PREVIOUS}",
+                "per_page=1",
+            }
+            runs = [] if latest is None else [{**run, **latest}]
+            return json.dumps({"workflow_runs": runs})
+
+        def post(args, check):
+            assert check
+            assert args[:6] == [
+                "gh",
+                "api",
+                "--method",
+                "POST",
+                f"{repo}/statuses/{PREVIOUS}",
+                "--silent",
+            ]
+            calls.append(dict(arg.split("=", 1) for arg in args[7::2]))
+
+        monkeypatch.setattr(subprocess, "check_output", get)
+        monkeypatch.setattr(subprocess, "run", post)
+        exec(compile(REPORT["steps"][0]["run"], "nightly_gpu_status.yml", "exec"), {})
+        (status,) = calls
+        assert status["context"] == "Nightly / GPU Regression"
+        return status
+
+    return execute
+
+
+@pytest.mark.parametrize(
+    "result,state",
+    [
+        ("success", "success"),
+        ("failure", "failure"),
+        ("cancelled", "error"),
+        ("timed_out", "error"),
+        ("skipped", "error"),
+    ],
+)
+def test_regression_completion_wins_over_pending_in_either_order(
+    publish, result, state
+):
+    done = {"status": "completed", "conclusion": result}
+    for event, latest in [(done, {}), ({}, done)]:
+        status = publish(event, latest)
+        assert status["state"] == state
+        assert result.replace("_", " ") in status["description"]
+        assert status["target_url"].endswith("/PaddlePaddle/PaddleX/actions/runs/42")
+
+
+@pytest.mark.parametrize("retry", [{"run_attempt": 2}, {"run_number": 11, "id": 43}])
+def test_regression_retry_supersedes_old_completion(publish, retry):
+    done = {"status": "completed", "conclusion": "cancelled"}
+    for event, latest in [(done, retry), (retry, done)]:
+        status = publish(event, latest)
+        assert status["state"] == "pending"
+        assert status["target_url"].endswith(f"/runs/{retry.get('id', 42)}")
+
+
+def test_regression_requested_before_run_is_listed(publish):
+    status = publish({"status": "queued"}, None)
+    assert status["state"] == "pending"
+    assert "queued" in status["description"]
+
+
+def test_regression_rejects_wrong_commit(publish):
+    with pytest.raises(SystemExit, match="Unexpected regression target"):
+        publish({}, {"head_sha": TARGET})
