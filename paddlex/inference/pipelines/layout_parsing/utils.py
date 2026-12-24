@@ -416,6 +416,27 @@ def _get_minbox_if_overlap_by_ratio(
     return None
 
 
+_BUILTIN_LABELS = frozenset().union(*BLOCK_LABEL_MAP.values())
+
+
+def bbox_contains(outer, inner):
+    x1, y1, x2, y2 = outer
+    left, top, right, bottom = inner
+    return x1 <= left and y1 <= top and right <= x2 and bottom <= y2
+
+
+def contains_custom_block(outer, inner):
+    """Different custom labels can describe a picture and its overlaid text."""
+    if (
+        outer["label"] == inner["label"]
+        or outer["label"] in _BUILTIN_LABELS
+        or inner["label"] in _BUILTIN_LABELS
+    ):
+        return False
+    a, b = outer["coordinate"], inner["coordinate"]
+    return bbox_contains(a, b) and tuple(a) != tuple(b)
+
+
 def remove_overlap_blocks(
     blocks: List[Dict[str, List[int]]], threshold: float = 0.65, smaller: bool = True
 ) -> Tuple[List[Dict[str, List[int]]], List[Dict[str, List[int]]]]:
@@ -449,6 +470,10 @@ def remove_overlap_blocks(
                 smaller=smaller,
             )
             if overlap_box_index is not None:
+                if contains_custom_block(block1, block2) or contains_custom_block(
+                    block2, block1
+                ):
+                    continue
                 is_block1_image = block1["label"] == "image"
                 is_block2_image = block2["label"] == "image"
 
