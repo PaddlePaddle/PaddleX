@@ -98,6 +98,8 @@ class MarkdownResult(BaseCVResult, MarkdownMixin, WordMixin, LatexMixin):
             """
             Parsing HTML table and add to Word
             """
+            from ...common.result.converter.word_converter import parse_html_table_cell
+
             soup = BeautifulSoup(table_html, "html.parser")
             table_tag = soup.find("table")
             if not table_tag:
@@ -116,7 +118,13 @@ class MarkdownResult(BaseCVResult, MarkdownMixin, WordMixin, LatexMixin):
                 cells = row.find_all(["td", "th"])
                 for j in range(max_cols):
                     if j < len(cells):
-                        text = cells[j].get_text(strip=True)
+                        # Same cell text as the shared Word converter: blanks next
+                        # to an inline tag are kept, images are left out
+                        text = "".join(
+                            value
+                            for kind, value in parse_html_table_cell(cells[j])
+                            if kind == "text"
+                        )
                         table.cell(i, j).text = text
                     else:
                         table.cell(i, j).text = ""

@@ -30,6 +30,9 @@ _MAX_HEADER_IMG_HEIGHT_EMU = 457200  # 0.5 inch in EMU
 # Regex to detect $$ display $$ or $ inline $ formula markers in plain text
 _INLINE_FORMULA_RE = re.compile(r"(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)")
 
+# ASCII blanks of a table cell: they separate words and collapse to one space
+_BLANKS = " \t\n\r\f\v"
+
 # Formula block labels
 _FORMULA_LABELS = ("inline_formula", "display_formula", "formula")
 
@@ -282,7 +285,6 @@ def _parse_html_table(html: str) -> List[List[List[Tuple[str, str]]]]:
     kind is "text" for text content or "img" for image src paths.
     """
     from bs4 import BeautifulSoup, Tag
-    from bs4.element import NavigableString
 
     soup = BeautifulSoup(html, "html.parser")
     rows = []
@@ -293,23 +295,87 @@ def _parse_html_table(html: str) -> List[List[List[Tuple[str, str]]]]:
         for cell in tr.find_all(["td", "th"]):
             if not isinstance(cell, Tag):
                 continue
-            segments: List[Tuple[str, str]] = []
-            for child in cell.children:
-                if isinstance(child, NavigableString):
-                    text = child.strip()
-                    if text:
-                        segments.append(("text", text))
-                elif isinstance(child, Tag) and child.name == "img":
-                    src = str(child.get("src", "") or "")
-                    if src:
-                        segments.append(("img", src))
-                elif isinstance(child, Tag):
-                    text = child.get_text(strip=True)
-                    if text:
-                        segments.append(("text", text))
-            cells.append(segments)
+            cells.append(parse_html_table_cell(cell))
         rows.append(cells)
     return rows
+
+
+def parse_html_table_cell(cell) -> List[Tuple[str, str]]:
+    """Split one td/th element into the (kind, value) segments of a table cell.
+
+    kind is "text" or "img". Blanks next to an inline tag are kept as one
+    space; the outer edges of the cell are trimmed. The text on both sides of
+    a tag that sits directly in the cell stays in separate segments, so the
+    formula check of a cell does not change.
+    """
+    from bs4 import Tag
+    from bs4.element import CData, NavigableString
+
+    segments: List[Tuple[str, str]] = []
+    for child in cell.children:
+        if isinstance(child, Tag):
+            if child.name == "img":
+                _end_text_before_image(segments)
+                src = str(child.get("src", "") or "")
+                if src:
+                    segments.append(("img", src))
+                continue
+            # One text segment per tag, as get_text() gave before
+            inner: List[Tuple[str, str]] = []
+            for node in child.descendants:
+                if isinstance(node, Tag):
+                    if node.name == "img":
+                        _end_text_before_image(inner)
+                elif type(node) in (NavigableString, CData):
+                    _append_cell_text(inner, str(node))
+            _append_cell_text(segments, "".join(text for _, text in inner))
+        elif type(child) in (NavigableString, CData):
+            _append_cell_text(segments, str(child))
+    return _trim_cell_edges(segments)
+
+
+def _append_cell_text(segments: List[Tuple[str, str]], text: str) -> None:
+    """Add a text piece of a table cell.
+
+    Blanks at the start of a text piece and at the end of the text piece
+    before it become one space where the source has them; other blanks than
+    ASCII ones are left as they are. A text piece that follows an image
+    starts a new segment.
+    """
+    if not text:
+        return
+    if text[0] in _BLANKS:
+        text = " " + text.lstrip(_BLANKS)
+    if segments and segments[-1][0] == "text":
+        head = segments[-1][1]
+        if head[-1] in _BLANKS:
+            segments[-1] = ("text", head.rstrip(_BLANKS) + " ")
+            text = text.lstrip(_BLANKS)
+    if text:
+        segments.append(("text", text))
+
+
+def _end_text_before_image(segments: List[Tuple[str, str]]) -> None:
+    """Turn the blanks at the end of the text before an image into one space."""
+    if segments and segments[-1][0] == "text" and segments[-1][1][-1] in _BLANKS:
+        segments[-1] = ("text", segments[-1][1].rstrip(_BLANKS) + " ")
+
+
+def _trim_cell_edges(segments: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Drop the whitespace at the outer edges of a cell and empty text pieces."""
+    while segments and segments[0][0] == "text":
+        text = segments[0][1].lstrip()
+        if text:
+            segments[0] = ("text", text)
+            break
+        segments.pop(0)
+    while segments and segments[-1][0] == "text":
+        text = segments[-1][1].rstrip()
+        if text:
+            segments[-1] = ("text", text)
+            break
+        segments.pop()
+    return segments
 
 
 def build_word_blocks(
@@ -552,7 +618,7 @@ def _write_block(
         else:
             # Plain-text table: wrap each cell string as a single text segment
             rows = [
-                [[("text", c)] for c in r.split("\t")]
+                [[("text", c.strip())] for c in r.split("\t")]
                 for r in content.split("\n")
                 if r.strip()
             ]
@@ -587,7 +653,7 @@ def _write_block(
                     cell_para = row[i].paragraphs[0]
                     for seg_kind, seg_val in segments:
                         if seg_kind == "text":
-                            text = seg_val.strip()
+                            text = seg_val
                             if not text:
                                 continue
                             if "$" in text:
