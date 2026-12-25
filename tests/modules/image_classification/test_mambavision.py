@@ -14,7 +14,9 @@
 
 """Check the module YAML, suite registration and the actual ClsTrainer config."""
 
+import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
@@ -94,3 +96,37 @@ class TestMambaVision(unittest.TestCase):
                 )
                 for registry in (BaseTrainer, BaseEvaluator, BaseExportor):
                     self.assertTrue(registry.get(name))
+
+
+@unittest.skipUnless(
+    find_spec("paddleclas"), "requires the optional PaddleClas package"
+)
+class TestClassificationTrainer(unittest.TestCase):
+    def test_cinn_switch_and_legacy_default(self):
+        from paddlex.modules import build_trainer
+        from paddlex.repo_apis.PaddleClas_api.cls import ClsModel
+        from paddlex.utils.config import get_config
+
+        with tempfile.TemporaryDirectory() as output:
+            for name, enabled in (
+                ("MambaVision_T", True),
+                ("MambaVision_T", False),
+                ("ResNet50", None),
+            ):
+                with self.subTest(name=name, enabled=enabled):
+                    cfg = get_config(str(MODULE / f"{name}.yaml"), show=False)
+                    cfg.Global.output = output
+                    cfg.Global.device = "gpu:0"
+                    if enabled is not None:
+                        cfg.Train.use_cinn = enabled
+                        cfg.Train.dy2st = enabled
+                    trainer = build_trainer(cfg)
+                    self.assertIsInstance(trainer.pdx_model, ClsModel)
+                    # An explicit False must also override a backend configured as True.
+                    trainer.pdx_config["Global"]["use_cinn"] = not enabled
+                    trainer.update_config()
+                    self.assertIs(
+                        trainer.pdx_config["Global"]["use_cinn"],
+                        True if enabled is None else enabled,
+                    )
+                    self.assertIs(trainer.get_train_kwargs()["dy2st"], bool(enabled))
