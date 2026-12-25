@@ -130,3 +130,26 @@ class TestClassificationTrainer(unittest.TestCase):
                         True if enabled is None else enabled,
                     )
                     self.assertIs(trainer.get_train_kwargs()["dy2st"], bool(enabled))
+
+    def test_benchmark_logs_on_local_process_ranks(self):
+        from paddlex.repo_apis.PaddleClas_api.cls import ClsConfig
+
+        config = ClsConfig("MambaVision_T")
+        for device, expected in (("gpu:3", "0"), ("gpu:2,3", "0,1"), ("cpu", "0")):
+            with self.subTest(device=device):
+                config.update_log_ranks(device)
+                self.assertEqual(str(config["Global"]["log_ranks"]), expected)
+
+    def test_benchmark_shuffle_updates_sampler_and_legacy_loader(self):
+        from paddlex.repo_apis.PaddleClas_api.cls import ClsConfig
+
+        config = ClsConfig("MambaVision_T")
+        train, val = (config["DataLoader"][k] for k in ("Train", "Eval"))
+        # Older classification configurations can specify shuffle on the loader.
+        del val["sampler"]
+        val["loader"]["shuffle"] = True
+        for enabled in (False, True):
+            config.update_shuffle(enabled)
+            self.assertIs(config["DataLoader"]["Train"]["sampler"]["shuffle"], enabled)
+            self.assertIs(config["DataLoader"]["Eval"]["loader"]["shuffle"], enabled)
+            self.assertNotIn("shuffle", config["DataLoader"]["Train"]["loader"])
