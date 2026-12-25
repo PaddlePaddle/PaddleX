@@ -35,6 +35,8 @@ class ClsTrainer(BaseTrainer):
 
     def update_config(self):
         """update training config"""
+        if self.train_config.get("use_cinn") is not None:
+            self.pdx_config.update([f"Global.use_cinn={self.train_config.use_cinn}"])
         if self.train_config.log_interval:
             self.pdx_config.update_log_interval(self.train_config.log_interval)
         if self.train_config.eval_interval:

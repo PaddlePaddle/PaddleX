@@ -213,6 +213,28 @@ register_model_info(
     }
 )
 
+for model_name in (
+    "MambaVision_T",
+    "MambaVision_T2",
+    "MambaVision_S",
+    "MambaVision_B",
+    "MambaVision_B_21K",
+    "MambaVision_L",
+    "MambaVision_L_21K",
+    "MambaVision_L2",
+    "MambaVision_L2_512_21K",
+    "MambaVision_L3_256_21K",
+    "MambaVision_L3_512_21K",
+):
+    register_model_info(
+        {
+            "model_name": model_name,
+            "suite": "Cls",
+            "config_path": osp.join(PDX_CONFIG_DIR, f"{model_name}.yaml"),
+            "supported_apis": ["train", "evaluate", "predict", "export"],
+        }
+    )
+
 register_model_info(
     {
         "model_name": "CLIP_vit_base_patch16_224",
