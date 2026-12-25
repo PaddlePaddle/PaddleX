@@ -1,0 +1,11 @@
+{
+  "scope": "Evidence checks for the MambaVision fixed-input benchmark. Accuracy differences are reported without a project acceptance threshold.",
+  "training_steps": 1000,
+  "warmup": 50,
+  "timing_window": 100,
+  "inference_images": 100,
+  "seed": 1234,
+  "compilation_marker": "Compiling subgraph with CINN backend",
+  "accuracy_thresholds": null,
+  "convergence": "not_assessed"
+}
