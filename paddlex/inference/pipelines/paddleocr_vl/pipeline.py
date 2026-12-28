@@ -13,6 +13,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+import math
 import queue
 import re
 import threading
@@ -80,6 +81,25 @@ def _layout_detection_options(config):
 def _is_uniform_image(image):
     """Only discard truly uniform pages; preserve even one-level contrast."""
     return bool(image.size and np.all(image == image[0, 0]))
+
+
+def _limit_vlm_crop_aspect_ratio(image, *, spotting):
+    """Keep the final crop within the 200:1 limit enforced by smart_resize."""
+    h, w = image.shape[:2]
+    if not image.size or max(h, w) <= 200 * min(h, w):
+        return image
+
+    short_side = math.ceil(max(h, w) / 200)
+    new_h, new_w = max(h, short_side), max(w, short_side)
+    if spotting:
+        # Spotting maps normalized coordinates back to the unpadded block.
+        import cv2
+
+        return cv2.resize(image, (new_w, new_h))
+
+    padded = np.full((new_h, new_w, *image.shape[2:]), 255, dtype=image.dtype)
+    padded[:h, :w] = image
+    return padded
 
 
 @benchmark.time_methods
@@ -470,6 +490,9 @@ class _PaddleOCRVLPipeline(BasePipeline):
                     blk_min_pixels = layout_prep_cfg["seal_min_pixels"]
                     blk_max_pixels = layout_prep_cfg["seal_max_pixels"]
 
+                block_img = _limit_vlm_crop_aspect_ratio(
+                    block_img, spotting=block_label == "spotting"
+                )
                 pixel_key = (blk_min_pixels, blk_max_pixels)
                 if block_label == "table":
                     # 表格单独成批：需保留 OTSL 结构特殊 token（<fcel>/<nl> 等），

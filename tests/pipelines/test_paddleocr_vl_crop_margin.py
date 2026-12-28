@@ -136,3 +136,65 @@ def test_only_formula_images_are_trimmed_in_parallel_layout_prep(recognizer, ena
     )
     np.testing.assert_array_equal(number["image"], image)
     assert results[0]["parsing_res_list"][0].bbox == [0, 0, 64, 32]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_extreme_layout_crops_keep_content_and_boxes(recognizer, workers):
+    config = load_pipeline_config("PaddleOCR-VL-1.8")
+    config.update(
+        layout_prep_cpu_workers=workers, use_queues=False, merge_layout_blocks=False
+    )
+    sizes = [(2207, 11), (11, 2207), (2200, 11), (64, 32)]
+    images = [np.full((h, w, 3), i, dtype=np.uint8) for i, (w, h) in enumerate(sizes)]
+    for image in images:
+        image[1:-1, 1:-1] = 255
+    boxes = [[0, 0, w, h] for w, h in sizes]
+    detector = Mock(
+        return_value=[
+            {"boxes": [dict(cls_id=22, coordinate=box, score=1.0, label="text")]}
+            for box in boxes
+        ]
+    )
+    recognizer.predict.return_value = [{"result": str(i)} for i in range(len(images))]
+    pipeline = _PaddleOCRVLPipeline(config, layout_detector=detector)
+    results = list(pipeline.predict(images))
+
+    crops = [entry["image"] for entry in recognizer.predict.call_args.args[0]]
+    assert [crop.shape[:2] for crop in crops] == [
+        (12, 2207),
+        (2207, 12),
+        (11, 2200),
+        (32, 64),
+    ]
+    assert np.all(crops[0][-1] == 255)
+    assert np.all(crops[1][:, -1] == 255)
+    for i, (w, h) in enumerate(sizes):
+        np.testing.assert_array_equal(crops[i][:h, :w], images[i])
+        block = results[i]["parsing_res_list"][0]
+        assert block.bbox == boxes[i]
+        assert block.content == str(i)
+
+
+def test_extreme_formula_crop_after_margin_removal(recognizer):
+    config = load_pipeline_config("PaddleOCR-VL-1.8")
+    config.update(use_layout_detection=False, use_crop_margin=True)
+    pipeline = _PaddleOCRVLPipeline(config)
+    image = np.full((32, 2209, 3), 255, dtype=np.uint8)
+    image[5:9, 1:-1] = 0
+    next(pipeline.predict(image, prompt_label="formula"))
+    crop = recognizer.predict.call_args.args[0][0]["image"]
+    assert crop.shape == (12, 2207, 3)
+    assert np.all(crop[:4] == 0)
+    assert np.all(crop[4:] == 255)
+
+
+def test_extreme_spotting_crop_keeps_normalized_coordinates(recognizer):
+    config = load_pipeline_config("PaddleOCR-VL-1.8")
+    config.update(use_layout_detection=False)
+    pipeline = _PaddleOCRVLPipeline(config)
+    image = np.zeros((11, 2207, 3), dtype=np.uint8)
+    image[:, :10] = 255
+    next(pipeline.predict(image, prompt_label="spotting"))
+    crop = recognizer.predict.call_args.args[0][0]["image"]
+    assert crop.shape == (12, 2207, 3)
+    np.testing.assert_array_equal(crop[-1], image[-1])
