@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -77,3 +78,131 @@ def test_retired_tokenizer_option_keeps_local_files(monkeypatch, tmp_path):
     download.assert_not_called()
     assert tokenizer.convert_tokens_to_ids("hello") == 5
     assert "from_aistudio" not in tokenizer.init_kwargs
+
+
+@pytest.mark.parametrize(
+    "hoster,owner",
+    [
+        (official_models._BosModelHoster, None),
+        (official_models._HuggingFaceModelHoster, "PaddlePaddle"),
+        (official_models._ModelScopeModelHoster, "PaddlePaddle"),
+    ],
+)
+@pytest.mark.parametrize(
+    "formats,package",
+    [(None, "UVDoc_grid_v1"), (("onnx",), "UVDoc_grid_v1_onnx")],
+)
+def test_uvdoc_package_sources(tmp_path, monkeypatch, hoster, owner, formats, package):
+    manager = official_models._ModelManager()
+    manager._save_dir = tmp_path
+    manager._hosters = [hoster(tmp_path)]
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
+    for old in ("UVDoc", "UVDoc_onnx"):
+        (tmp_path / old).mkdir()
+    downloads = []
+
+    def snapshot(repo_id, local_dir, **kwargs):
+        downloads.append(repo_id)
+        Path(local_dir).mkdir()
+
+    def extract(url, parent, name, **kwargs):
+        downloads.append(url)
+        (parent / name).mkdir()
+
+    monkeypatch.setattr(official_models.hf_hub, "snapshot_download", snapshot)
+    monkeypatch.setattr(official_models.modelscope, "snapshot_download", snapshot)
+    monkeypatch.setattr(official_models, "download_and_extract", extract)
+
+    for _ in range(2):
+        assert (
+            manager.get_model_path("UVDoc", model_formats=formats) == tmp_path / package
+        )
+    if owner:
+        assert downloads == [f"{owner}/{package}"]
+    else:
+        assert downloads == [f"{hoster.base_url}/{hoster.version}/{package}_infer.tar"]
+
+
+@pytest.mark.parametrize(
+    "name,formats,package",
+    [
+        ("UVDoc", ("paddle",), "UVDoc_grid_v1"),
+        ("UVDoc_onnx", None, "UVDoc_grid_v1_onnx"),
+        ("UVDoc", ("paddle", "onnx", "om"), "UVDoc_grid_v1_onnx"),
+        ("UVDoc", ("safetensors", "paddle_dyn"), "UVDoc_safetensors"),
+        ("UVDoc", ("safetensors",), "UVDoc_safetensors"),
+        ("PP-OCRv5_mobile_det", None, "PP-OCRv5_mobile_det"),
+        ("PP-OCRv5_mobile_det", ("onnx",), "PP-OCRv5_mobile_det_onnx"),
+    ],
+)
+def test_official_model_cache(tmp_path, name, formats, package):
+    manager = official_models._ModelManager()
+    manager._save_dir = tmp_path
+    manager._hosters = []
+    for cached in ("UVDoc", "UVDoc_onnx", package):
+        (tmp_path / cached).mkdir()
+    assert manager.get_model_path(name, model_formats=formats) == tmp_path / package
+
+
+@pytest.mark.parametrize("paddle_cached", [False, True])
+def test_uvdoc_hpi_with_onnx_cache(tmp_path, monkeypatch, paddle_cached):
+    from paddlex.inference.models import _resolve_local_model_dir
+    from paddlex.inference.models.engines.hpi import HPIEngine
+
+    onnx_dir = tmp_path / "UVDoc_grid_v1_onnx"
+    onnx_dir.mkdir()
+    paddle_dir = tmp_path / "UVDoc_grid_v1"
+    if paddle_cached:
+        paddle_dir.mkdir()
+    hoster = official_models._BosModelHoster(tmp_path)
+    monkeypatch.setattr(official_models.official_models, "_save_dir", tmp_path)
+    monkeypatch.setattr(official_models.official_models, "_hosters", [hoster])
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
+    downloads = []
+
+    def download(name, path):
+        downloads.append(name)
+        path.mkdir()
+
+    monkeypatch.setattr(hoster, "_download", download)
+
+    def resolve(**config):
+        return _resolve_local_model_dir(
+            inference_engine=HPIEngine(),
+            engine_config=config,
+            model_name="UVDoc",
+            model_dir=None,
+            model_dir_resolved=None,
+        )
+
+    assert resolve(auto_config=True) == paddle_dir
+    assert resolve(auto_config=False, backend="onnxruntime") == onnx_dir
+    assert downloads == ([] if paddle_cached else ["UVDoc_grid_v1"])
+
+
+@pytest.mark.parametrize(
+    "fmt,package", [("paddle", "UVDoc_grid_v1"), ("onnx", "UVDoc_grid_v1_onnx")]
+)
+def test_uvdoc_hoster_fallback(tmp_path, monkeypatch, fmt, package):
+    manager = official_models._ModelManager()
+    manager._save_dir = tmp_path
+    bos = official_models._BosModelHoster(tmp_path)
+    ms = official_models._ModelScopeModelHoster(tmp_path)
+    manager._hosters = [bos, ms]
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
+    attempts = []
+
+    def missing(name, path):
+        attempts.append(("bos", name))
+        response = official_models.requests.Response()
+        response.status_code = 404
+        raise official_models.requests.HTTPError(response=response)
+
+    def download(name, path):
+        attempts.append(("modelscope", name))
+        path.mkdir()
+
+    monkeypatch.setattr(bos, "_download", missing)
+    monkeypatch.setattr(ms, "_download", download)
+    assert manager.get_model_path("UVDoc", model_formats=(fmt,)) == tmp_path / package
+    assert attempts == [("bos", package), ("modelscope", package)]
