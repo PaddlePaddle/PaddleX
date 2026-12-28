@@ -68,14 +68,58 @@ jobs:
           ])
           paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
 
+          ci_tests = {
+              "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
+              "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
+          }
+          nightly_test = "tests/test_nightly_gpu.py"
+          nightly = {nightly_test, ".github/workflows/nightly_gpu.yml", ".github/workflows/nightly_gpu_status.yml"}
+
+          def ordinary_test(path):
+              return (
+                  re.fullmatch(r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+[.]py", path)
+                  and Path(path).is_file() and not Path(path).is_symlink()
+              )
+
           def classify(path):
               if path.endswith(".md") or path in {
                   "mkdocs.yml", "tools/check_docs_github_links.py", "tools/resolve_doc_github_refs.py",
                   "tests/test_docs_github_links.py",
               }:
                   return "docs"
+              # The CPU metadata test exercises model resolution, the converter
+              # and HPI configuration. Only these shared files may accompany
+              # an OCR source change on the dedicated runner.
+              if path in {
+                  "paddlex/modules/base/utils/pdparams2safetensors/inference_meta.py",
+                  "paddlex/inference/models/__init__.py", "paddlex/inference/utils/official_models.py",
+                  "paddlex/inference/models/engines/_base.py", "paddlex/inference/models/engines/hpi.py",
+              }:
+                  return "metadata"
+              if path in {"paddlex/utils/pipeline_arguments.py", "paddlex/utils/interactive_get_pipeline.py"}:
+                  return "pipeline"
+              if (
+                  path.startswith((
+                      "paddlex/modules/", "paddlex/configs/modules/", "paddlex/repo_apis/",
+                      "paddlex/repo_manager/", "paddlex/ops/", "paddlex/utils/",
+                      "tests/modules/", "tests/repo_apis/", "train_benchmark/", ".ci/", ".github/",
+                  ))
+                  or path in ci_tests
+                  or path in {
+                      "main.py", "paddlex/engine.py", "paddlex/model.py", "paddlex/paddlex_cli.py",
+                      "setup.py", "pyproject.toml", "tools/prepare_gpu_ci.py", "tools/parallel_gpu_ci.sh",
+                      "tools/report_gpu_ci.py", "tools/run_ocr_gpu_ci.py",
+                  }
+                  or re.search(r"(?:^|/)requirements[^/]*[.]txt$", path)
+                  or "distributed" in path or "launch" in path
+              ):
+                  return "full"
               if path.startswith("paddlex/configs/pipelines/"):
                   return "pipeline"
+              # Flat test names do not encode a reliable model ID. Enforce their
+              # execution on CPU and let source paths determine the GPU scope.
+              if ordinary_test(path) and not re.match(r"tests/(?:inference/)?(?:models|pipelines)/[^/]+/", path):
+                  return "test"
               # Tests mirror inference subtrees, sometimes without the inference/ prefix.
               for root in ("paddlex/inference/", "tests/inference/", "tests/"):
                   if path.startswith(root):
@@ -91,13 +135,14 @@ jobs:
               if relative.startswith((
                   "common/", "utils/", "models/bindings/", "models/common/", "models/engines/",
                   "models/hpi/", "models/predictors/", "models/runners/", "models/utils/",
-              )) or relative == "models/test_official_models.py":
+              )):
                   return "shared"
               if relative.startswith(("models/", "genai/", "serving/")):
                   return "inference"
               return "other"
 
-          counts = Counter(map(classify, paths))
+          kinds = {p: classify(p) for p in paths}
+          counts = Counter(kinds.values())
           # PaddleTest scopes are nested. An empty TEST_RANGE selects the full PR suite.
           scopes = {
               "pipeline": "configured pipelines",
@@ -108,10 +153,14 @@ jobs:
               selected, reason = "", "manual full regression"
           elif not paths:
               selected, reason = "", "empty diff"
-          elif counts["other"]:
-              selected, reason = "", "changes outside the inference scope"
-          elif counts["shared"]:
-              selected, reason = "", "shared inference components"
+          elif counts["full"]:
+              selected, reason = "", "training, dependencies or CI infrastructure"
+          elif counts["metadata"] or counts["shared"] or counts["other"]:
+              selected, reason = "inference", "affected cases plus representative inference"
+          elif counts["test"] and not (counts["pipeline"] or counts["inference"]):
+              pipeline_tests = all(re.match(r"tests/(?:inference/)?pipelines/", p)
+                                   for p in paths if kinds[p] == "test")
+              selected, reason = ("pipeline" if pipeline_tests else "inference"), "test-only changes"
           elif counts["inference"]:
               selected, reason = "inference", "inference code or tests"
           else:
@@ -134,10 +183,8 @@ jobs:
               return tests if tests != changes else set()
 
           def cpu_scope():
-              ci_tests = {
-                  "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
-                  "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
-              }
+              if changes <= nightly and ordinary_test(nightly_test):
+                  return "all", {nightly_test}, "nightly scheduling and status tests"
               if changes <= ci_tests:
                   return "all", changes, "CI unit tests only"
               wrapper = "paddlex/inference/serving/basic_serving/_app.py"
@@ -164,8 +211,9 @@ jobs:
               if cpu and all(Path(p).is_file() and not Path(p).is_symlink() for p in changes):
                   suite, required_tests, reason = cpu
                   gpu = False
+              else:
+                  required_tests = {p for p in changes if kinds[p] == "test"}
 
-          # Only narrow a nonempty PR scope if *every* code path is mapped.
           # Never forward filenames to the GPU container, only these fixed case IDs.
           def ocr_group(path):
               if path in {"paddlex/configs/pipelines/OCR.yaml", "tests/pipelines/test_ocr.py"}:
@@ -194,10 +242,20 @@ jobs:
 
           cases = ""
           if selected and gpu and changes:
-              groups = {ocr_group(p) for p in changes}
-              if None not in groups:
+              # Keep known test mappings. Unknown flat tests must run on CPU.
+              covered = {p for p in changes if kinds[p] not in {"test", "metadata"}}
+              groups = {ocr_group(p) for p in covered}
+              groups.update(filter(None, map(ocr_group, required_tests)))
+              if counts["metadata"]:
+                  required_tests.add("tests/models/test_inference_metadata.py")
+                  # Metadata alone still needs cross-domain inference.
+                  if any(p.startswith("paddlex/") for p in covered):
+                      groups.add("ocr")
+                  else:
+                      groups.clear()
+              if groups and None not in groups:
                   cases = ",".join(sorted(groups))
-                  reason = "all code changes covered by OCR GPU cases"
+                  reason = "affected OCR models and downstream pipelines"
           elif "tools/run_ocr_gpu_ci.py" in changes and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
               # Exercise the new runner itself in addition to the full regression.
               cases = "verify"
@@ -219,7 +277,7 @@ jobs:
               f"- Reason — {reason} ({breakdown or 'no files'})\n"
           )
           descriptions = {
-              "doc_preprocessor": "orientation classification, image unwarping, OCR and downstream document pipelines",
+              "doc_preprocessor": "image unwarping, document preprocessing, OCR and downstream document pipelines",
               "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
               "layout": "PP-DocLayoutV3/V4, layout parsing and table recognition",
           }
@@ -238,7 +296,7 @@ jobs:
               summary += "- PP-StructureV3 — default pipeline, once per GPU job\n"
           print(summary)
           for path in paths:
-              print(f"  [{classify(path)}] {ascii(path)}")
+              print(f"  [{kinds[path]}] {ascii(path)}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               print(summary, file=output)
 
@@ -537,3 +595,31 @@ jobs:
             true/success|false/skipped) exit 0 ;;
             *) exit 1 ;;
           esac
+
+  # Report from the dispatch itself. A bot-dispatched run can finish without
+  # triggering a downstream workflow_run. Keep write access off the GPU job.
+  nightly_pending:
+    if: >-
+      github.repository == 'PaddlePaddle/PaddleX' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/nightly_gpu_status.yml
+    permissions:
+      actions: read
+      statuses: write
+    with:
+      result: pending
+
+  nightly_result:
+    needs: [nightly_pending, plan, quality, unit, CI_GPU, required]
+    if: >-
+      always() &&
+      github.repository == 'PaddlePaddle/PaddleX' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/nightly_gpu_status.yml
+    permissions:
+      actions: read
+      statuses: write
+    with:
+      result: ${{ contains(needs.*.result, 'cancelled') && 'cancelled' || needs.required.result }}

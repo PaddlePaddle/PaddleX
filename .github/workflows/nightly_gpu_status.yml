@@ -1,28 +1,37 @@
 name: Report nightly GPU regression
 
+# The scheduler uses GITHUB_TOKEN to dispatch CI_GPU. A downstream workflow_run
+# event is not reliable for those runs, so CI_GPU calls this workflow directly.
 on:
-  workflow_run:
-    workflows: [CI_GPU]
-    branches: [develop]
-    types: [requested, in_progress, completed]
+  workflow_call:
+    inputs:
+      result:
+        required: true
+        type: string
+      reconcile_id:
+        type: string
+      reconcile_attempt:
+        type: string
 
 permissions: {}
 
 jobs:
   report:
     # Manual develop dispatches count towards the same nightly regression.
+    # The reusable workflow inherits the caller's event, run ID and tested SHA.
     if: >-
+      always() &&
       github.repository == 'PaddlePaddle/PaddleX' &&
-      github.event.workflow_run.event == 'workflow_dispatch' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.path == '.github/workflows/gpu_v100_ci.yml'
+      github.ref == 'refs/heads/develop' &&
+      ((github.event_name == 'workflow_dispatch' && github.workflow == 'CI_GPU' && !inputs.reconcile_id) ||
+       (github.event_name == 'schedule' && inputs.reconcile_id != '' && inputs.reconcile_attempt != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
       statuses: write
     concurrency:
-      group: nightly-gpu-status-${{ github.event.workflow_run.head_sha }}
+      group: nightly-gpu-status-${{ github.sha }}
       cancel-in-progress: false
     steps:
       # Never check out code or download artifacts with the status token.
@@ -30,44 +39,73 @@ jobs:
         shell: python3 -I -S {0}
         env:
           GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ inputs.result }}
+          RECONCILE_ID: ${{ inputs.reconcile_id }}
+          RECONCILE_ATTEMPT: ${{ inputs.reconcile_attempt }}
         run: |
           import json
           import os
           import subprocess
+          import time
 
           repo = "PaddlePaddle/PaddleX"
-          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
-              event = json.load(f)["workflow_run"]
-          # GITHUB_SHA can already point at a newer develop revision.
-          sha = event["head_sha"]
+          sha = os.environ["GITHUB_SHA"]
+          repair = os.environ["RECONCILE_ID"]
+          run_id = int(repair or os.environ["GITHUB_RUN_ID"])
+          context = "Nightly / GPU Regression"
+          url = f"https://github.com/{repo}/actions/runs/{run_id}"
 
-          # Refresh inside the per-commit lock. A delayed start or cancellation
-          # must not overwrite a completed run or a newer retry.
-          runs = json.loads(subprocess.check_output([
-              "gh", "api", "--method", "GET", f"repos/{repo}/actions/workflows/gpu_v100_ci.yml/runs",
-              "-f", "event=workflow_dispatch", "-f", "branch=develop",
-              "-f", f"head_sha={sha}", "-f", "per_page=1",
-          ]))["workflow_runs"]
-          for item in [event, *runs]:
-              if (item["head_sha"], item["event"], item["head_branch"]) != (sha, "workflow_dispatch", "develop"):
+          def api(path, **params):
+              args = ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"]
+              for key, value in params.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args))
+
+          def publish():
+              # Never infer the result from a scheduler run or the current branch tip.
+              run = api(f"actions/runs/{run_id}")
+              if (run["id"] != run_id or run["path"] != ".github/workflows/gpu_v100_ci.yml" or
+                      run["head_sha"] != sha or run["event"] != "workflow_dispatch" or
+                      run["head_branch"] != "develop"):
                   raise SystemExit("Unexpected regression target")
+              result = os.environ["RESULT"]
+              if repair:
+                  # The scheduler checked CI_GPU and the actual tests for this
+                  # attempt. Never carry that verdict across a partial rerun.
+                  if run["status"] != "completed" or str(run["run_attempt"]) != os.environ["RECONCILE_ATTEMPT"]:
+                      return
+                  if run["conclusion"] != "failure":
+                      result = run["conclusion"] or "unknown"
+              elif run["run_attempt"] > int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                  return
 
-          # A new dispatch, rerun or completion can arrive before the list endpoint updates.
-          def revision(item):
-              return (item["run_number"], item["run_attempt"], item["status"] == "completed")
+              # A late cancellation or scheduled repair must not replace a newer run.
+              runs = api("actions/workflows/gpu_v100_ci.yml/runs", event="workflow_dispatch",
+                         branch="develop", head_sha=sha, per_page=1)["workflow_runs"]
+              if repair and not runs:
+                  return
+              if runs and (runs[0]["run_number"], runs[0]["run_attempt"]) > (run["run_number"], run["run_attempt"]):
+                  return
 
-          run = max([*runs, event], key=revision)
-          if run["status"] == "completed":
-              result = run["conclusion"] or "unknown"
-              state = {"success": "success", "failure": "failure"}.get(result, "error")
-          else:
-              result, state = run["status"], "pending"
+              state = result if result in ("pending", "success", "failure") else "error"
+              description = f"Full GPU regression {result.replace('_', ' ')}"
+              if repair:
+                  existing = api(f"commits/{sha}/status", per_page=100)["statuses"]
+                  if any(s["context"] == context and s["state"] == state and s["target_url"] == url
+                         and s["description"] == description for s in existing):
+                      return
+              print(f"{sha} {state} ({result}) {url}", flush=True)
+              subprocess.run([
+                  "gh", "api", "--method", "POST", f"repos/{repo}/statuses/{sha}", "--silent",
+                  "-f", f"context={context}", "-f", f"state={state}",
+                  "-f", f"description={description}", "-f", f"target_url={url}",
+              ], check=True)
 
-          url = f"https://github.com/{repo}/actions/runs/{run['id']}"
-          print(f"{sha} {state} ({result}) {url}", flush=True)
-          subprocess.run([
-              "gh", "api", "--method", "POST", f"repos/{repo}/statuses/{sha}", "--silent",
-              "-f", "context=Nightly / GPU Regression", "-f", f"state={state}",
-              "-f", f"description=Full GPU regression {result.replace('_', ' ')}",
-              "-f", f"target_url={url}",
-          ], check=True)
+          for attempt in range(3):
+              try:
+                  publish()
+                  break
+              except subprocess.CalledProcessError:
+                  if attempt == 2:
+                      raise
+                  time.sleep(5 * (attempt + 1))

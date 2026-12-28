@@ -148,6 +148,7 @@ def prepare_parallel(script, ci, scope=""):
 # and include downstream pipelines, even when their directory names differ.
 _TABLE = {"table_recognition", "layout_parsing"}
 _OCR = _TABLE | {"OCR", "seal_recognition"}
+_ATTRIBUTES = {"pedestrian_attribute_recognition", "vehicle_attribute_recognition"}
 CONSUMERS = {
     "text_detection": _OCR,
     "text_recognition": _OCR,
@@ -155,42 +156,111 @@ CONSUMERS = {
     # MLClasPredictor inherits ClasRunnerPredictor. Document orientation
     # and table classification also use the image classification models.
     "image_classification": _OCR
+    | _ATTRIBUTES
     | {
         "image_classification",
         "image_multilabel_classification",
-        "pedestrian_attribute_recognition",
-        "vehicle_attribute_recognition",
         "formula_recognition",
     },
+    "object_detection": _ATTRIBUTES | {"object_detection", "small_object_detection"},
+    "instance_segmentation": {"instance_segmentation"},
+    "layout_detection": _TABLE | {"formula_recognition", "seal_recognition"},
     "semantic_segmentation": {"semantic_segmentation"},
     "ts_forecast": {"ts_forecast"},
     "ts_classification": {"ts_classification"},
     "ts_anomaly_detection": {"ts_anomaly_detection"},
 }
 PIPELINES = {
+    "ocr": _OCR,
+    "layout_parsing": _TABLE,
+    "doc_preprocessor": _OCR | {"formula_recognition"},
     "table_recognition": _TABLE,
     "formula_recognition": {"formula_recognition", "layout_parsing"},
     "seal_recognition": {"seal_recognition", "layout_parsing"},
     "image_classification": {"image_classification"},
     "image_multilabel_classification": {"image_multilabel_classification"},
+    "attribute_recognition": _ATTRIBUTES,
+    "object_detection": {"object_detection", "small_object_detection"},
+    "small_object_detection": {"small_object_detection"},
+    "instance_segmentation": {"instance_segmentation"},
+    "anomaly_detection": {"anomaly_detection"},
+    "video_classification": {"video_classification"},
+    "m_3d_bev_detection": {"3d_bev_detection"},
     "semantic_segmentation": {"semantic_segmentation"},
     "ts_forecasting": {"ts_forecast"},
     "ts_anomaly_detection": {"ts_anomaly_detection"},
     "ts_classification": {"ts_classification"},
 }
 
+# Exercise image, document and time-series inference without training repos.
+_SMOKE_MODELS = {"text_recognition", "ts_classification"}
+_SMOKE_PIPELINES = {"image_classification", "OCR"}
+
+
+# These affect the training entry point, including non-prediction result saving.
+_TRAIN_SMOKE = {
+    "setup.py",
+    "requirements.txt",
+    "pyproject.toml",
+    "paddlex/utils/result_saver.py",
+    "paddlex/utils/config.py",
+    "paddlex/utils/flags.py",
+    "paddlex/utils/lazy_loader.py",
+    "paddlex/utils/misc.py",
+}
+
+
+def common_consumers(path):
+    """Cover modality-specific readers, batch samplers and result classes."""
+    if path.startswith("paddlex/inference/utils/io/"):
+        return {"video_classification", "3d_bev_detection", "ts_classification"}
+    if not path.startswith("paddlex/inference/common/"):
+        return set()
+    stem = Path(path).stem
+    if stem.startswith(("video_", "base_video_")):
+        return {"video_classification"}
+    if stem.startswith("det_3d_"):
+        return {"3d_bev_detection"}
+    if stem.startswith(("ts_", "base_ts_")):
+        return {"ts_forecast", "ts_classification", "ts_anomaly_detection"}
+    return set()
+
 
 def select_cases(paths, scope):
-    """Narrow only within the hosted plan. Any unaccounted path vetoes selection."""
-    if scope not in ("", "inference", "pipeline"):
+    """Union affected cases within the hosted plan, preserving broad risk gates."""
+    if not paths or scope not in ("", "inference", "pipeline"):
         return
     modules, pipelines, configs = set(), {"PP-StructureV3"}, set()
-    paired, tests = set(), set()
+    smoke = False
     for path in paths:
-        if path.endswith(".md"):
+        if path.endswith(".md") or path == "mkdocs.yml":
             continue
         if "distributed" in path or "launch" in path:
             return
+        if scope and (
+            needs_distributed([path])
+            or path in _TRAIN_SMOKE
+            or path.startswith(
+                (
+                    ".github/workflows/",
+                    ".ci/",
+                    "tools/prepare_gpu_ci.",
+                    "tools/parallel_gpu_ci.",
+                    "tools/run_ocr_gpu_ci.",
+                    "tools/report_gpu_ci.",
+                )
+            )
+        ):
+            return
+        # The hosted job enforces collection of ordinary changed test files.
+        # Keep nested module tests as signals for their own module.
+        if re.fullmatch(
+            r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py", path
+        ) and not re.match(
+            r"tests/(?:modules/|repo_apis/|(?:inference/)?(?:models|pipelines)/[^/]+/)",
+            path,
+        ):
+            continue
         if not scope:
             config = re.fullmatch(r"paddlex/configs/modules/([^/]+)/[^/]+\.yaml", path)
             source = re.fullmatch(r"(?:paddlex|tests)/modules/([^/]+)/.+\.py", path)
@@ -198,16 +268,27 @@ def select_cases(paths, scope):
                 configs.add(path)
                 module = config[1]
             elif source:
-                module = source[1]
-                if module == "table_recognition":
-                    module = "table_structure_recognition"
+                module = {
+                    "table_recognition": "table_structure_recognition",
+                    "layout_analysis": "layout_detection",
+                }.get(source[1], source[1])
+            elif path in _TRAIN_SMOKE:
+                # Keep installation, dataset, training, eval, predict and export.
+                modules.update(_SMOKE_MODELS)
+                pipelines.update(_SMOKE_PIPELINES)
+                continue
             else:
                 return
         else:
             config = re.fullmatch(r"paddlex/configs/pipelines/([^/]+)\.yaml", path)
             if config:
-                name = "ts_forecasting" if config[1] == "ts_forecast" else config[1]
+                name = {
+                    "ts_forecast": "ts_forecasting",
+                    "OCR": "ocr",
+                    "3d_bev_detection": "m_3d_bev_detection",
+                }.get(config[1], config[1])
                 if name not in PIPELINES or config[1] not in PIPELINES[name]:
+                    # A new config may have an upstream case we don't know yet.
                     return
                 pipelines.update(PIPELINES[name])
                 continue
@@ -216,36 +297,48 @@ def select_cases(paths, scope):
                 path,
             )
             if not entry:
-                # Flat tests must accompany their matching source directory.
-                if re.fullmatch(
-                    r"tests/(?:inference/)?(?:models|pipelines)/test_\w+\.py", path
-                ):
-                    tests.add(path.split("/")[-2] + "/" + Path(path).stem[5:])
-                    continue
-                return
-            root, kind, name, file = entry.groups()
-            if root == "paddlex/inference":
-                paired.add(f"{kind}/{name}")
+                pipelines.update(common_consumers(path))
+                smoke = True
+                continue
+            _, kind, name, file = entry.groups()
             if kind == "pipelines":
-                if name not in PIPELINES:
-                    return
-                pipelines.update(PIPELINES[name])
+                if name in PIPELINES:
+                    pipelines.update(PIPELINES[name])
+                else:
+                    smoke = True
                 continue
             # Classification backbones also feed detection, OCR and tables.
             if scope != "inference" or (
                 name == "image_classification" and file.startswith("modeling/")
             ):
                 return
-            module = "ts_forecast" if name == "ts_forecasting" else name
+            module = {
+                "ts_forecasting": "ts_forecast",
+                "layout_analysis": "layout_detection",
+            }.get(name, name)
+            if module not in CONSUMERS:
+                # Some predictors are only exercised by a pipeline in PaddleTest.
+                pipelines.update(PIPELINES.get(name, ()))
+                if name == "image_unwarping":
+                    pipelines.update(PIPELINES["doc_preprocessor"])
+                smoke = True
+                continue
 
         if module not in CONSUMERS:
             return
         modules.add(module)
-        pipelines.update(CONSUMERS[module])
+        if module == "object_detection":
+            # Both predictors import detection transforms and postprocessing.
+            modules.update({"instance_segmentation", "layout_detection"})
 
-    for test in tests:
-        if not any(test == name or test.startswith(name + "_") for name in paired):
-            return
+    for module in modules:
+        pipelines.update(CONSUMERS[module])
+    if scope and (
+        smoke or (not modules and (scope == "inference" or len(pipelines) == 1))
+    ):
+        pipelines.update(_SMOKE_PIPELINES)
+        if scope == "inference":
+            modules.update(_SMOKE_MODELS)
     if modules or (scope == "pipeline" and len(pipelines) > 1):
         return modules, pipelines, configs
 
@@ -367,6 +460,7 @@ def needs_distributed(paths):
             and any(word in path for word in ("distributed", "launch"))
         )
         for path in paths
+        if path != "paddlex/modules/base/utils/pdparams2safetensors/inference_meta.py"
     )
 
 
@@ -380,7 +474,7 @@ def prepare(driver):
         selection = select_cases(paths, scope)
         if selection:
             script = restrict_cases(script, driver.parent, scope, selection)
-        if not scope and needs_distributed(paths):
+        if not scope and (selection or needs_distributed(paths)):
             print("GPU scope: distributed training regression")
         elif scope in ("", "inference", "pipeline"):
             # The console reporter matches this line exactly. The plan shows the scope.
