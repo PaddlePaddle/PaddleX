@@ -25,7 +25,7 @@ The primary purpose of Text Image Unwarping is to perform geometric transformati
 <tbody>
 <tr>
 <td>UVDoc</td>
-<td>Inference model (<a href="https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files">ModelScope</a> / <a href="https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar">Hugging Face</a>)/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">Training Model</a></td>
+<td><a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_grid_v1_infer.tar">Inference Model</a>/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">Training Model</a></td>
 <td>0.179</td>
 <td>19.05 / 19.05</td>
 <td>- / 869.82</td>
@@ -92,9 +92,9 @@ Just a few lines of code can complete the inference of the Text Image Unwarping 
 
 Before running the following code, please download the [demo image](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg) to your local machine.
 
-Keep `model_name="UVDoc"` when upgrading. PaddleX downloads the grid model into a separate cache. For offline inference, extract the [Paddle static model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar) or [ONNX model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1_onnx/resolve/archives/UVDoc_grid_v1_onnx_infer.tar) and set `model_dir` to the extracted directory containing `inference.yml`. For ONNX, also set `engine="onnxruntime"`. The old `UVDoc_infer.tar` returns a full image and is incompatible with the grid predictor.
+Keep `model_name="UVDoc"` when upgrading. PaddleX downloads the grid model into a separate cache. For offline inference, extract the [Paddle static model](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_grid_v1_infer.tar) or [ONNX model](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_grid_v1_onnx_infer.tar) and set `model_dir` to the extracted directory containing `inference.yml`. For ONNX, also set `engine="onnxruntime"`. The old `UVDoc_infer.tar` returns a full image and is incompatible with the grid predictor.
 
-PaddleX tries Hugging Face first by default. To use ModelScope first, set `PADDLE_PDX_MODEL_SOURCE=modelscope` before starting Python. The [Paddle static model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) and [ONNX model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files) are also available there.
+PaddleX tries Hugging Face first by default. To prefer BOS or ModelScope, set `PADDLE_PDX_MODEL_SOURCE=bos` or `PADDLE_PDX_MODEL_SOURCE=modelscope` before starting Python. The [Paddle static model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) and [ONNX model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files) are also available on ModelScope.
 
 These grid models require the PaddleX Python predictor. The UltraInfer C++ UVDoc wrapper still expects the [original full-image model](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_infer.tar).
 
