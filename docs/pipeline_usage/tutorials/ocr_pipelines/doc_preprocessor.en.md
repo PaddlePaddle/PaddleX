@@ -507,7 +507,7 @@ paddlex --pipeline doc_preprocessor \
         --device gpu:0
 ```
 
-<b>Note: </b>The official models would be download from HuggingFace by first. PaddleX also support to specify the preferred source by setting the environment variable `PADDLE_PDX_MODEL_SOURCE`. The supported values are `huggingface`, `aistudio`, `bos`, and `modelscope`. For example, to prioritize using `bos`, set: `PADDLE_PDX_MODEL_SOURCE="bos"`.
+<b>Note:</b> PaddleX tries Hugging Face first when downloading official models. Set `PADDLE_PDX_MODEL_SOURCE` to `huggingface`, `modelscope`, or `bos` to choose the preferred source. For example, set `PADDLE_PDX_MODEL_SOURCE=bos` to try BOS first.
 
 You can refer to the parameter descriptions in [2.1.2 Python Script Integration](#212-python-script-integration) for related parameter details. Supports specifying multiple devices simultaneously for parallel inference. For details, please refer to the documentation on pipeline parallel inference.
 
