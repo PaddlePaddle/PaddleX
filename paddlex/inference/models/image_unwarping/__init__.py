@@ -30,7 +30,7 @@ def _load_uvdocnet():
 
 def _build_grid_runner(*, model_name, model_config, default_builder, **kwargs):
     # Early grid packages in caches and mirrors contain only Global.model_name.
-    if not model_config or "Hpi" not in model_config:
+    if model_name == "UVDoc" and (not model_config or "Hpi" not in model_config):
         from ....modules.base.utils.pdparams2safetensors import build_inference_meta
 
         model_config = {**(model_config or {}), **build_inference_meta(model_name)}

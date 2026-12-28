@@ -103,6 +103,15 @@ def test_grid_trt_profiles():
     )
 
 
+@pytest.mark.parametrize("config", [None, {}, {"Global": {"model_name": "OtherModel"}}])
+def test_grid_runner_preserves_other_model_config(config):
+    result = _build_grid_runner(
+        model_name="OtherModel", model_config=config, default_builder=dict
+    )
+    assert result["model_name"] == "OtherModel"
+    assert result["model_config"] is config
+
+
 def test_single_pixel():
     image = np.array([[[0, 127, 255]]], dtype=np.uint8)
     expected = np.broadcast_to(image[0, 0] / 255, (712, 488, 3))
