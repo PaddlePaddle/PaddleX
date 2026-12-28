@@ -4,10 +4,10 @@ on:
   pull_request:
     branches:
       - develop
-    paths-ignore:
-      - '**.md'
-      - '**.txt'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.event.pull_request.number || github.ref }}-gpu-ci
@@ -24,7 +24,307 @@ env:
   CI_CLEAR_HOST_CACHE: "0"
 
 jobs:
+  plan:
+    name: Select tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      suite: ${{ steps.scope.outputs.SUITE }}
+      required_tests: ${{ steps.scope.outputs.REQUIRED_TESTS }}
+      gpu: ${{ steps.scope.outputs.GPU }}
+      test_range: ${{ steps.scope.outputs.TEST_RANGE }}
+      ocr_cases: ${{ steps.scope.outputs.OCR_CASES }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: base
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git rev-parse --verify HEAD^1)
+          else
+            base=$(git rev-parse --verify HEAD^1 2>/dev/null || git hash-object -w -t tree /dev/null)
+          fi
+          echo "CI_BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Detect test scope
+        id: scope
+        # Keep the selector in the reviewed workflow. Never import PR code on the runner.
+        shell: python3 -I -S {0}
+        run: |
+          import os
+          import re
+          import subprocess
+          from collections import Counter
+          from pathlib import Path
+
+          # Splitting renames into delete/add covers both sides. Preserve unusual filenames.
+          diff = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "-z",
+              os.environ["CI_BASE_SHA"], "HEAD", "--",
+          ])
+          paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
+
+          def classify(path):
+              if path.endswith(".md") or path in {
+                  "mkdocs.yml", "tools/check_docs_github_links.py", "tools/resolve_doc_github_refs.py",
+                  "tests/test_docs_github_links.py",
+              }:
+                  return "docs"
+              if path.startswith("paddlex/configs/pipelines/"):
+                  return "pipeline"
+              # Tests mirror inference subtrees, sometimes without the inference/ prefix.
+              for root in ("paddlex/inference/", "tests/inference/", "tests/"):
+                  if path.startswith(root):
+                      relative = path[len(root):]
+                      break
+              else:
+                  return "other"
+
+              if relative.startswith("pipelines/"):
+                  return "pipeline"
+              if relative.startswith("common/result/converter/"):
+                  return "inference"
+              if relative.startswith((
+                  "common/", "utils/", "models/bindings/", "models/common/", "models/engines/",
+                  "models/hpi/", "models/predictors/", "models/runners/", "models/utils/",
+              )) or relative == "models/test_official_models.py":
+                  return "shared"
+              if relative.startswith(("models/", "genai/", "serving/")):
+                  return "inference"
+              return "other"
+
+          counts = Counter(map(classify, paths))
+          # PaddleTest scopes are nested. An empty TEST_RANGE selects the full PR suite.
+          scopes = {
+              "pipeline": "configured pipelines",
+              "inference": "official model predictions + configured pipelines",
+              "": "dataset checks + train/evaluate/predict/export + configured pipelines",
+          }
+          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+              selected, reason = "", "manual full regression"
+          elif not paths:
+              selected, reason = "", "empty diff"
+          elif counts["other"]:
+              selected, reason = "", "changes outside the inference scope"
+          elif counts["shared"]:
+              selected, reason = "", "shared inference components"
+          elif counts["inference"]:
+              selected, reason = "inference", "inference code or tests"
+          else:
+              selected, reason = "pipeline", "pipeline code, pipeline tests or documentation"
+
+          # HPS also exercises inference code. Keep all CPU tests for every GPU scope.
+          suite, gpu = "all", True
+          changes = {p for p in paths if not p.endswith(".md") and p != "mkdocs.yml"}
+
+          # Require source and test changes in the same CPU domain. Only simple
+          # test module names can enter the space-delimited job output.
+          def paired_tests(source_dirs, test_dirs):
+              tests = set()
+              for path in changes:
+                  parent, name = os.path.split(path)
+                  if parent in test_dirs and re.fullmatch(r"test_[A-Za-z0-9_]+[.]py", name):
+                      tests.add(path)
+                  elif parent not in source_dirs or not name.endswith(".py"):
+                      return set()
+              return tests if tests != changes else set()
+
+          def cpu_scope():
+              ci_tests = {
+                  "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
+                  "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
+              }
+              if changes <= ci_tests:
+                  return "all", changes, "CI unit tests only"
+              wrapper = "paddlex/inference/serving/basic_serving/_app.py"
+              wrapper_test = "tests/inference/serving/test_app_pipeline_wrapper.py"
+              if wrapper_test in changes and changes <= {wrapper, wrapper_test}:
+                  return "serving", {wrapper_test}, "serving wrapper regression tests"
+
+              schemas = "paddlex/inference/serving/schemas"
+              tests = paired_tests({schemas, schemas + "/shared"}, {"tests/inference/serving"})
+              if tests:
+                  return "all", tests, "serving schemas with regression tests"
+              tests = paired_tests(
+                  {"paddlex/inference/common/result/converter"},
+                  {"tests/common", "tests/inference/common/result/converter"},
+              )
+              if tests:
+                  return "all", tests, "result converters with regression tests"
+
+          required_tests = set()
+          if selected and counts["docs"] == len(paths):
+              suite, gpu, reason = "docs", False, "documentation only"
+          elif os.environ["GITHUB_EVENT_NAME"] == "pull_request" and changes:
+              cpu = cpu_scope()
+              if cpu and all(Path(p).is_file() and not Path(p).is_symlink() for p in changes):
+                  suite, required_tests, reason = cpu
+                  gpu = False
+
+          # Only narrow a nonempty PR scope if *every* code path is mapped.
+          # Never forward filenames to the GPU container, only these fixed case IDs.
+          def ocr_group(path):
+              if path in {"paddlex/configs/pipelines/OCR.yaml", "tests/pipelines/test_ocr.py"}:
+                  return "ocr"
+              if path in {"paddlex/configs/pipelines/doc_preprocessor.yaml", "tests/models/test_image_unwarping.py"}:
+                  return "doc_preprocessor"
+              if path in {
+                  "paddlex/configs/pipelines/layout_parsing.yaml", "paddlex/configs/pipelines/PP-StructureV3.yaml",
+                  "tests/models/test_layout_analysis_v4.py", "tests/models/test_layout_analysis_postprocess.py",
+                  "tests/pipelines/test_layout_unclip.py", "tests/pipelines/test_merge_table.py",
+              }:
+                  return "layout"
+              if not path.endswith(".py"):
+                  return None
+              for prefix in ("paddlex/inference/", "tests/inference/", "tests/"):
+                  if path.startswith(prefix):
+                      relative = path[len(prefix):]
+                      if relative.startswith(("models/image_unwarping/", "pipelines/doc_preprocessor/")):
+                          return "doc_preprocessor"
+                      if relative.startswith(("models/text_detection/", "models/text_recognition/", "pipelines/ocr/")):
+                          return "ocr"
+                      if relative.startswith(("models/layout_analysis/", "pipelines/layout_parsing/")):
+                          return "layout"
+                      break
+              return None
+
+          cases = ""
+          if selected and gpu and changes:
+              groups = {ocr_group(p) for p in changes}
+              if None not in groups:
+                  cases = ",".join(sorted(groups))
+                  reason = "all code changes covered by OCR GPU cases"
+          elif "tools/run_ocr_gpu_ci.py" in changes and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              # Exercise the new runner itself in addition to the full regression.
+              cases = "verify"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              if required_tests:
+                  print("REQUIRED_TESTS=" + " ".join(sorted(required_tests)), file=output)
+              print(f"OCR_CASES={cases}", file=output)
+              print(f"TEST_RANGE={selected}", file=output)
+              print(f"SUITE={suite}", file=output)
+              print(f"GPU={str(gpu).lower()}", file=output)
+
+          breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+          gpu_scope = (selected or "full") if gpu else "skipped"
+          if cases and cases != "verify":
+              gpu_scope = f"targeted ({cases})"
+          summary = (
+              f"### CPU — {suite} / GPU — {gpu_scope}\n\n"
+              f"- Reason — {reason} ({breakdown or 'no files'})\n"
+          )
+          descriptions = {
+              "doc_preprocessor": "orientation classification, image unwarping, OCR and downstream document pipelines",
+              "ocr": "mobile text detection and recognition, OCR, layout parsing, tables and seals",
+              "layout": "PP-DocLayoutV3/V4, layout parsing and table recognition",
+          }
+          if required_tests:
+              summary += "- Required CPU tests — " + ", ".join(sorted(required_tests)) + "\n"
+          if cases:
+              for group in (descriptions if cases == "verify" else cases.split(",")):
+                  summary += f"- {group} — {descriptions[group]}\n"
+          if cases == "verify":
+              summary += "- Verify OCR cases, then run default PP-StructureV3 in a fresh PaddleTest container\n"
+          if gpu and cases in ("", "verify"):
+              summary += f"- PaddleTest — {scopes[selected]}\n"
+              if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+                  summary += "- The GPU job lists any module or pipeline subset selected from the downloaded suite.\n"
+          if gpu:
+              summary += "- PP-StructureV3 — default pipeline, once per GPU job\n"
+          print(summary)
+          for path in paths:
+              print(f"  [{classify(path)}] {ascii(path)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+              print(summary, file=output)
+
+  quality:
+    name: Code quality and documentation
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check changed files
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          python -m pip install pre-commit==4.3.0 clang-format==13.0.0
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            pre-commit run --show-diff-on-failure --from-ref "$BASE" --to-ref HEAD
+          else
+            pre-commit run --show-diff-on-failure --all-files
+          fi
+      - name: Check documentation links
+        run: |
+          python -m pip install Markdown beautifulsoup4
+          python tools/check_docs_github_links.py --repo-slug PaddlePaddle/PaddleX \
+            --forbidden-ref develop --forbidden-ref main --forbidden-ref master --internal
+
+  unit:
+    name: CPU tests (${{ needs.plan.outputs.suite }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      SUITE: ${{ needs.plan.outputs.suite }}
+      REQUIRED_TESTS: ${{ needs.plan.outputs.required_tests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies and run pytest
+        run: |
+          case "$SUITE" in
+            docs)
+              python -m pip install pytest Markdown beautifulsoup4
+              paths=(tests/test_docs_github_links.py) ;;
+            serving)
+              python -m pip install pytest '.[serving]'
+              paths=(tests/inference/serving) ;;
+            all)
+              # This environment is discarded after pytest. Compile only imported modules.
+              python -m pip install --no-compile pytest Markdown beautifulsoup4 '.[ocr,serving]' lightgbm
+              paths=(tests) ;;
+            *) exit 1 ;;
+          esac
+          python -m pip check
+          python -m pytest -q -ra -o junit_family=legacy --junitxml="$RUNNER_TEMP/unit.xml" "${paths[@]}"
+          python - <<'PYTEST'
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "unit.xml"))
+          cases = list(report.iter("testcase"))
+          # Also catch missing collection: an empty module has no JUnit row.
+          modules = {case.get("file") for case in cases}
+          modules.update(os.environ["REQUIRED_TESTS"].split())
+          ran = {case.get("file") for case in cases if case.find("skipped") is None}
+          if not ran or modules - ran:
+              raise SystemExit(f"No CPU tests ran for {modules - ran or 'this suite'}")
+          PYTEST
+
+  # Keep the job ID checked by the self-hosted runner. The required check is below.
   CI_GPU:
+    name: PaddleTest GPU
+    needs: [plan, quality, unit]
+    if: success() && needs.plan.outputs.gpu == 'true'
     timeout-minutes: 360
     runs-on: [self-hosted, GPU-V100-2Card]
     steps:
@@ -41,6 +341,7 @@ jobs:
           CHECKOUT_SHA: ${{ github.sha }}
           CHECKOUT_REF: ${{ github.ref }}
         run: |
+          trap 'echo "- Checkout — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           REPO="https://github.com/${{ github.repository }}.git"
           FULL_REPO="${{ github.repository }}"
           REPO_NAME="${FULL_REPO##*/}"
@@ -68,7 +369,7 @@ jobs:
           # PR refs point to GitHub's merge commit; depth 2 includes both parents.
           for attempt in 1 2 3; do
             if timeout 10m git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
-              fetch --progress --no-tags --depth=2 origin "${CHECKOUT_REF}"; then
+              fetch --quiet --no-tags --depth=2 origin "${CHECKOUT_REF}"; then
               break
             fi
             if [ "${attempt}" -eq 3 ]; then
@@ -90,86 +391,25 @@ jobs:
             echo "CI_BASE_SHA=$(git hash-object -w -t tree /dev/null)" >> "$GITHUB_ENV"
           fi
 
-      - name: Detect test scope
-        id: scope
-        run: |
-          cd PaddleX
-          # Compare with the merge commit's base parent (or the previous
-          # commit for workflow_dispatch). Do not turn diff errors into skips.
-          CHANGED=$(git diff --name-only "${CI_BASE_SHA}" HEAD)
-          echo "Changed files:"
-          echo "${CHANGED}"
-
-          only_pipeline=$(echo "${CHANGED}" \
-            | grep -v "^paddlex/pipeline" \
-            | grep -v "^paddlex/utils" \
-            | grep -v "^paddlex/paddlex_cli.py" \
-            | grep -v "^docs/" \
-            | grep -v "^api_examples/" \
-            | grep -v "^libs/" \
-            | grep -v "^paddlex/configs/pipelines" \
-            | grep -v "^paddlex/configs/pipeline" \
-            | sed '/^$/d' | wc -l)
-          only_inference=$(echo "${CHANGED}" \
-            | grep -v "^paddlex/inference" \
-            | grep -v "^paddlex/utils" \
-            | grep -v "^paddlex/paddlex_cli.py" \
-            | grep -v "^docs/" \
-            | grep -v "^api_examples/" \
-            | grep -v "^libs/" \
-            | grep -v "^paddlex/configs/pipelines" \
-            | grep -v "^paddlex/pipeline" \
-            | sed '/^$/d' | wc -l)
-
-          if [ "${only_pipeline}" -eq 0 ]; then
-            TEST_RANGE="pipeline"
-          elif [ "${only_inference}" -eq 0 ]; then
-            TEST_RANGE="inference"
-          else
-            TEST_RANGE=""
-          fi
-
-          MD_NUM=$(echo "${CHANGED}" | grep 'md$' | sed '/^$/d' | wc -l)
-          WITHOUT_MD_NUM=$(echo "${CHANGED}" | grep -v 'md$' | grep -v 'mkdocs.yml$' | sed '/^$/d' | wc -l)
-
-          # Skip if commit message contains test=document_fix
-          SKIP=0
-          SKIP_COMMIT=HEAD
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            # The generated merge message does not contain the PR head message.
-            SKIP_COMMIT=HEAD^2
-          fi
-          if git log -1 "${SKIP_COMMIT}" | grep -qw "test=document_fix"; then
-            echo "Detected test=document_fix, will skip tests"
-            SKIP=1
-          fi
-
-          echo "TEST_RANGE=${TEST_RANGE}"
-          echo "MD_NUM=${MD_NUM}"
-          echo "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}"
-          echo "SKIP=${SKIP}"
-
-          echo "TEST_RANGE=${TEST_RANGE}" >> "$GITHUB_OUTPUT"
-          echo "MD_NUM=${MD_NUM}" >> "$GITHUB_OUTPUT"
-          echo "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" >> "$GITHUB_OUTPUT"
-          echo "SKIP=${SKIP}" >> "$GITHUB_OUTPUT"
-
       - name: Download PaddleTest and copy ci scripts
-        if: steps.scope.outputs.SKIP != '1'
+        if: needs.plan.outputs.ocr_cases == '' || needs.plan.outputs.ocr_cases == 'verify'
         run: |
+          trap 'echo "- PaddleTest setup — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           rm -rf PaddleTest PaddleTest.tar
-          wget --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
+          wget -nv --timeout=30 --tries=3 "${PADDLETEST_TAR_URL}" -O PaddleTest.tar
           tar -xf PaddleTest.tar && rm -f PaddleTest.tar
           cp -r PaddleTest/models/PaddleX/ci PaddleX/
 
       - name: Run CI unittest
-        if: steps.scope.outputs.SKIP != '1'
         env:
           docker_image: ${{ env.PADDLEX_IMAGE }}
-          TEST_RANGE: ${{ steps.scope.outputs.TEST_RANGE }}
-          MD_NUM: ${{ steps.scope.outputs.MD_NUM }}
-          WITHOUT_MD_NUM: ${{ steps.scope.outputs.WITHOUT_MD_NUM }}
+          TEST_RANGE: ${{ needs.plan.outputs.test_range }}
+          OCR_CASES: ${{ needs.plan.outputs.ocr_cases }}
+          # The CPU job already checked links. Keep the runner adapter's numeric interface.
+          MD_NUM: "0"
+          WITHOUT_MD_NUM: "1"
         run: |
+          trap 'echo "- GPU container — ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           # Pull proxy from the runner's global git config (set via
           # `git config --global http.proxy ...` on the runner host) and
           # inject it into the container so that `paddlex --install` can
@@ -180,62 +420,120 @@ jobs:
           docker_name="PaddleX_gha_${{ github.run_id }}_${{ github.run_attempt }}"
           docker rm -f "${docker_name}" 2>/dev/null || true
 
-          docker run --rm \
-            --gpus all \
-            --name "${docker_name}" \
-            --shm-size=128g \
-            --net=host \
-            -v "$(pwd)/PaddleX:/workspace" \
-            --mount "type=volume,source=paddlex_gpu_ci_pip_py${PY_VERSION},target=/root/.cache/pip" \
-            --mount "type=volume,source=paddlex_gpu_ci_precommit_py${PY_VERSION},target=/root/.cache/pre-commit" \
-            -w /workspace \
-            -e "PYTHONPATH=/workspace:" \
-            -e "http_proxy=${HTTP_PROXY_VAL}" \
-            -e "https_proxy=${HTTPS_PROXY_VAL}" \
-            -e "HTTP_PROXY=${HTTP_PROXY_VAL}" \
-            -e "HTTPS_PROXY=${HTTPS_PROXY_VAL}" \
-            -e "no_proxy=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
-            -e "NO_PROXY=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
-            -e "GIT_HTTP_LOW_SPEED_LIMIT=1000" \
-            -e "GIT_HTTP_LOW_SPEED_TIME=15" \
-            -e "AGILE_JOB_BUILD_ID=${{ github.run_id }}" \
-            -e "AGILE_PULL_ID=${{ github.event.pull_request.number }}" \
-            -e "AGILE_COMPILE_BRANCH=${{ github.base_ref }}" \
-            -e "AGILE_PIPELINE_BUILD_NUMBER=${{ github.run_id }}" \
-            -e "py_version=${PY_VERSION}" \
-            -e "cudaid2=${CUDAID2}" \
-            -e "MD_NUM=${MD_NUM}" \
-            -e "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" \
-            -e "TEST_RANGE=${TEST_RANGE}" \
-            -e "CI_BASE_SHA=${CI_BASE_SHA}" \
-            -e "CI_CLEAR_HOST_CACHE=${CI_CLEAR_HOST_CACHE}" \
-            -e "USE_NEW_INFERENCE=1" \
-            -e "PADDLE_INSTALL_VERSION=${PADDLE_INSTALL_VERSION}" \
-            "${docker_image}" \
-            /bin/bash -c '
-              set -ex
-              ldconfig
-              nvidia-smi
-              df -hl
+          # The runner allows only reviewed workflow digests. Pin the exact
+          # reporter blob too, and never import Python from the PR checkout.
+          reporter="$RUNNER_TEMP/report_gpu_ci.py"
+          git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
+          echo "9fded020cc8f72c23464d447925439c7206577265f1569449e42f5fcec532fcf  $reporter" | sha256sum --check -
 
-              echo "Python version: ${py_version}"
-              rm -rf run_env
-              mkdir run_env
-              ln -sf "$(which python${py_version})" run_env/python
-              ln -sf "$(which python${py_version})" run_env/python3
-              ln -sf "$(which pip${py_version})"    run_env/pip
-              export PATH=$PWD/run_env:${PATH}
+          # Self-tests must exercise the regular PaddleTest path without any
+          # dependencies or model caches from the targeted run.
+          suites=("$OCR_CASES")
+          if [[ "$OCR_CASES" == verify ]]; then suites+=(""); fi
+          for OCR_CASES in "${suites[@]}"; do
+            # Expand the inner script only in the isolated container.
+            # shellcheck disable=SC2016
+            python3 -I -S "$reporter" run --rm \
+              --gpus all \
+              --name "${docker_name}" \
+              --shm-size=128g \
+              --net=host \
+              -v "$(pwd)/PaddleX:/workspace" \
+              --mount "type=volume,source=paddlex_gpu_ci_pip_py${PY_VERSION},target=/root/.cache/pip" \
+              --mount "type=volume,source=paddlex_gpu_ci_precommit_py${PY_VERSION},target=/root/.cache/pre-commit" \
+              -w /workspace \
+              -e "PYTHONPATH=/workspace:" \
+              -e "http_proxy=${HTTP_PROXY_VAL}" \
+              -e "https_proxy=${HTTPS_PROXY_VAL}" \
+              -e "HTTP_PROXY=${HTTP_PROXY_VAL}" \
+              -e "HTTPS_PROXY=${HTTPS_PROXY_VAL}" \
+              -e "no_proxy=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
+              -e "NO_PROXY=baidu.com,baidubce.com,bcebos.com,mirrors.bfsu.edu.cn,paddlepaddle.org.cn,pypi.tuna.tsinghua.edu.cn,tuna.tsinghua.edu.cn,localhost,127.0.0.1" \
+              -e "GIT_HTTP_LOW_SPEED_LIMIT=1000" \
+              -e "GIT_HTTP_LOW_SPEED_TIME=15" \
+              -e "AGILE_JOB_BUILD_ID=${{ github.run_id }}" \
+              -e "AGILE_PULL_ID=${{ github.event.pull_request.number }}" \
+              -e "AGILE_COMPILE_BRANCH=${{ github.base_ref }}" \
+              -e "AGILE_PIPELINE_BUILD_NUMBER=${{ github.run_id }}" \
+              -e "py_version=${PY_VERSION}" \
+              -e "cudaid2=${CUDAID2}" \
+              -e "MD_NUM=${MD_NUM}" \
+              -e "WITHOUT_MD_NUM=${WITHOUT_MD_NUM}" \
+              -e "OCR_CASES=${OCR_CASES}" \
+              -e "TEST_RANGE=${TEST_RANGE}" \
+              -e "CI_BASE_SHA=${CI_BASE_SHA}" \
+              -e "CI_CLEAR_HOST_CACHE=${CI_CLEAR_HOST_CACHE}" \
+              -e "USE_NEW_INFERENCE=1" \
+              -e "PADDLE_INSTALL_VERSION=${PADDLE_INSTALL_VERSION}" \
+              "${docker_image}" \
+              /bin/bash -c '
+                set -ex
+                ldconfig
+                nvidia-smi
+                df -hl
 
-              python${py_version} -m pip config set global.index-url https://mirrors.bfsu.edu.cn/pypi/web/simple
+                echo "Python version: ${py_version}"
+                rm -rf run_env
+                mkdir run_env
+                ln -sf "$(which python${py_version})" run_env/python
+                ln -sf "$(which python${py_version})" run_env/python3
+                ln -sf "$(which pip${py_version})"    run_env/pip
+                export PATH=$PWD/run_env:${PATH}
 
-              # PaddleTest installs and verifies PADDLE_INSTALL_VERSION.
-              git config --global --add safe.directory /workspace
-              export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
-              export DEVICE_ID=${cudaid2}
-              export MEM_SIZE=32
-              bash ci/ci_run.sh
-            '
+                python${py_version} -m pip config set global.index-url https://mirrors.bfsu.edu.cn/pypi/web/simple
 
-      - name: Skipped (document-only change)
-        if: steps.scope.outputs.SKIP == '1'
-        run: echo "Only document changes detected (test=document_fix), CI skipped."
+                # Both GPU paths use the same reviewed Paddle wheel.
+                git config --global --add safe.directory /workspace
+                export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
+                export DEVICE_ID=${cudaid2}
+                export MEM_SIZE=32
+                if [[ -n "$OCR_CASES" ]]; then
+                  python -m pip uninstall -y paddlepaddle
+                  python -m pip install "$PADDLE_INSTALL_VERSION" -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
+                  python -m pip install -e ".[ocr]"
+                  PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$OCR_CASES"
+                  exit 0
+                fi
+                python tools/prepare_gpu_ci.py ci/ci_run.sh
+                bash -n ci/ci_run.sh
+                bash ci/ci_run.sh
+                # A skipped model or pipeline cannot silently satisfy a selected run.
+                if [[ -f ci/gpu_expected ]]; then
+                  LC_ALL=C sort ci/gpu_completed > ci/gpu_actual
+                  diff -u ci/gpu_expected ci/gpu_actual || { echo "ERROR: GPU selection mismatch"; exit 1; }
+                fi
+              '
+          done
+
+      - name: Save GPU diagnostics
+        if: always() && !cancelled()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: gpu-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  required:
+    name: CI_GPU
+    if: always()
+    needs: [plan, quality, unit, CI_GPU]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required results
+        env:
+          PLAN: ${{ needs.plan.result }}
+          QUALITY: ${{ needs.quality.result }}
+          UNIT: ${{ needs.unit.result }}
+          GPU_REQUIRED: ${{ needs.plan.outputs.gpu }}
+          GPU_RESULT: ${{ needs.CI_GPU.result }}
+        run: |
+          echo "plan=$PLAN quality=$QUALITY unit=$UNIT gpu=$GPU_RESULT required=$GPU_REQUIRED"
+          [[ "$PLAN" == success && "$QUALITY" == success && "$UNIT" == success ]] || exit 1
+          case "$GPU_REQUIRED/$GPU_RESULT" in
+            true/success|false/skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac

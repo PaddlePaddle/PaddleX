@@ -79,7 +79,8 @@ BASE_DEP_SPECS = {
     "shapely": "",
     "soundfile": "",
     "tiktoken": "",
-    "tokenizers": ">= 0.19",
+    # tokenizers 1.0.0 removed legacy APIs such as Tokenizer.from_buffer.
+    "tokenizers": ">= 0.19, < 1.0",
     "tqdm": "",
     "typing-extensions": "",
     "ujson": "",

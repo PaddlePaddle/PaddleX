@@ -17,6 +17,7 @@ import argparse
 import re
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
 
 class Violation(NamedTuple):
@@ -60,6 +61,25 @@ def find_forbidden_links(root, repo_slug, forbidden_refs):
     return violations
 
 
+def find_broken_internal_links(root):
+    # Keep the release workflow's GitHub-only check free of parser dependencies.
+    from bs4 import BeautifulSoup
+    from markdown import markdown
+
+    for path in sorted(Path(root).rglob("*.md")):
+        if not path.is_file():
+            continue
+        html = markdown(path.read_text(encoding="utf-8"), extensions=["fenced_code"])
+        for anchor in BeautifulSoup(html, "html.parser").find_all("a", href=True):
+            href = anchor["href"]
+            parsed = urlsplit(href)
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            target = unquote(parsed.path)
+            if target.startswith("/") or not (path.parent / target).exists():
+                yield path, href
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Reject docs links that point to moving GitHub source refs."
@@ -74,6 +94,9 @@ def main(argv=None):
         required=True,
         help="Moving source ref to reject. Can be passed multiple times.",
     )
+    parser.add_argument(
+        "--internal", action="store_true", help="Also verify local Markdown links."
+    )
     args = parser.parse_args(argv)
 
     violations = find_forbidden_links(
@@ -81,6 +104,9 @@ def main(argv=None):
         repo_slug=args.repo_slug,
         forbidden_refs=set(args.forbidden_ref),
     )
+    broken = list(find_broken_internal_links(args.root)) if args.internal else []
+    for path, href in broken:
+        print(f"{path}: missing local link target {href!r}")
     if violations:
         for violation in violations:
             print(
@@ -88,7 +114,7 @@ def main(argv=None):
                 f"forbidden GitHub ref '{violation.ref}' in {violation.url}"
             )
         return 1
-    return 0
+    return int(bool(broken))
 
 
 if __name__ == "__main__":
