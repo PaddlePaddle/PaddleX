@@ -25,7 +25,7 @@ comments: true
 <tbody>
 <tr>
 <td>UVDoc</td>
-<td><a href="https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar">推理模型</a>/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">训练模型</a></td>
+<td>推理模型 (<a href="https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files">ModelScope</a> / <a href="https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar">Hugging Face</a>)/<a href="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/UVDoc_pretrained.pdparams">训练模型</a></td>
 <td>0.179</td>
 <td>19.05 / 19.05</td>
 <td>- / 869.82</td>
@@ -88,7 +88,11 @@ comments: true
 
 升级后仍使用 `model_name="UVDoc"`，PaddleX 会将网格模型下载到独立的缓存目录。离线部署时，请解压 [Paddle 静态图模型](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar) 或 [ONNX 模型](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1_onnx/resolve/archives/UVDoc_grid_v1_onnx_infer.tar)，将 `model_dir` 指向包含 `inference.yml` 的目录。使用 ONNX 时还需设置 `engine="onnxruntime"`。旧包 `UVDoc_infer.tar` 输出整图，与新版网格预测器不兼容。
 
-输入图像的高度和宽度均须小于 32767 像素。同一批次可以包含不同尺寸的图像。
+在启动 Python 前设置 `PADDLE_PDX_MODEL_SOURCE=modelscope`，可优先从 ModelScope 下载。也可直接获取 [Paddle 静态图模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) 或 [ONNX 模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files)。
+
+网格模型适用于 PaddleX Python 预测器。使用 UltraInfer C++ 的 UVDoc 接口时，请继续使用[原版全图模型](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_infer.tar)。
+
+传入 NumPy 数组时，请使用形状为 `(H, W, 3)`、类型为 `uint8` 的 BGR 图像。图像的高度和宽度均须小于 32767 像素。同一批次可以包含不同尺寸的图像。
 
 ```python
 from paddlex import create_model
@@ -99,8 +103,6 @@ for res in output:
     res.save_to_img(save_path="./output/")
     res.save_to_json(save_path="./output/res.json")
 ```
-
-<b>注：</b>PaddleX 支持多个模型托管平台，官方模型默认优先从 HuggingFace 下载。PaddleX 也支持通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 设置优先使用的托管平台，目前支持 `huggingface`、`aistudio`、`bos`、`modelscope`，如优先使用 `bos`：`PADDLE_PDX_MODEL_SOURCE="bos"`；
 
 运行后，得到的结果为：
 
