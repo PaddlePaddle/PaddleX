@@ -88,7 +88,7 @@ comments: true
 
 升级后仍使用 `model_name="UVDoc"`，PaddleX 会将网格模型下载到独立的缓存目录。离线部署时，请解压 [Paddle 静态图模型](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar) 或 [ONNX 模型](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1_onnx/resolve/archives/UVDoc_grid_v1_onnx_infer.tar)，将 `model_dir` 指向包含 `inference.yml` 的目录。使用 ONNX 时还需设置 `engine="onnxruntime"`。旧包 `UVDoc_infer.tar` 输出整图，与新版网格预测器不兼容。
 
-在启动 Python 前设置 `PADDLE_PDX_MODEL_SOURCE=modelscope`，可优先从 ModelScope 下载。也可直接获取 [Paddle 静态图模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) 或 [ONNX 模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files)。
+PaddleX 默认优先从 Hugging Face 下载模型。如需优先使用 ModelScope，请在启动 Python 前设置 `PADDLE_PDX_MODEL_SOURCE=modelscope`。也可直接获取 [Paddle 静态图模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) 或 [ONNX 模型](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files)。
 
 网格模型适用于 PaddleX Python 预测器。使用 UltraInfer C++ 的 UVDoc 接口时，请继续使用[原版全图模型](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_infer.tar)。
 

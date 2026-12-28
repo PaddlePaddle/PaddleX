@@ -13,19 +13,79 @@
 # limitations under the License.
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from paddlex.inference.utils import official_models as models
+from paddlex.inference.models.common.tokenizer import (
+    BertTokenizer,
+    tokenizer_utils_base,
+)
+from paddlex.inference.utils import official_models
+
+
+@pytest.mark.parametrize("skip_check", [False, True])
+def test_retired_source_uses_default_order(monkeypatch, skip_check):
+    monkeypatch.setattr(official_models, "MODEL_SOURCE", "aistudio")
+    monkeypatch.setattr(official_models, "DISABLE_MODEL_SOURCE_CHECK", skip_check)
+    head = Mock(return_value=Mock(ok=True))
+    monkeypatch.setattr(official_models.requests, "head", head)
+
+    hosters = official_models._ModelManager()._get_hosters()
+
+    assert [host.alias for host in hosters] == ["huggingface", "modelscope", "bos"]
+    checked_urls = [call.args[0] for call in head.call_args_list]
+    assert checked_urls == (
+        [] if skip_check else [host.healthcheck_url for host in hosters]
+    )
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("huggingface", ["huggingface", "modelscope", "bos"]),
+        ("modelscope", ["modelscope", "huggingface", "bos"]),
+        ("bos", ["bos"]),
+    ],
+)
+def test_download_falls_back_to_bos(monkeypatch, tmp_path, source, expected):
+    monkeypatch.setattr(official_models, "MODEL_SOURCE", source)
+    monkeypatch.setattr(official_models, "DISABLE_MODEL_SOURCE_CHECK", True)
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
+    manager = official_models._ModelManager()
+    manager._save_dir = tmp_path
+    attempts = []
+
+    def get_model(host, model_name):
+        attempts.append(host.alias)
+        if host.alias != "bos":
+            raise ConnectionError("unavailable")
+        return tmp_path / model_name
+
+    monkeypatch.setattr(official_models._BaseModelHoster, "get_model", get_model)
+    model_name = "PP-OCRv5_mobile_det"
+    assert manager.get_model_path(model_name) == tmp_path / model_name
+    assert attempts == expected
+
+
+def test_retired_tokenizer_option_keeps_local_files(monkeypatch, tmp_path):
+    (tmp_path / "vocab.txt").write_text("[UNK]\n[PAD]\n[CLS]\n[SEP]\n[MASK]\nhello\n")
+    download = Mock()
+    monkeypatch.setattr(tokenizer_utils_base, "download", download)
+
+    tokenizer = BertTokenizer.from_pretrained(tmp_path, from_aistudio=True)
+
+    download.assert_not_called()
+    assert tokenizer.convert_tokens_to_ids("hello") == 5
+    assert "from_aistudio" not in tokenizer.init_kwargs
 
 
 @pytest.mark.parametrize(
     "hoster,owner",
     [
-        (models._BosModelHoster, None),
-        (models._HuggingFaceModelHoster, "PaddlePaddle"),
-        (models._ModelScopeModelHoster, "PaddlePaddle"),
-        (models._AIStudioModelHoster, "PaddleX"),
+        (official_models._BosModelHoster, None),
+        (official_models._HuggingFaceModelHoster, "PaddlePaddle"),
+        (official_models._ModelScopeModelHoster, "PaddlePaddle"),
     ],
 )
 @pytest.mark.parametrize(
@@ -33,10 +93,10 @@ from paddlex.inference.utils import official_models as models
     [(None, "UVDoc_grid_v1"), (("onnx",), "UVDoc_grid_v1_onnx")],
 )
 def test_uvdoc_package_sources(tmp_path, monkeypatch, hoster, owner, formats, package):
-    manager = models._ModelManager()
+    manager = official_models._ModelManager()
     manager._save_dir = tmp_path
     manager._hosters = [hoster(tmp_path)]
-    monkeypatch.setattr(models, "FILE_LOCK_DIR", tmp_path)
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
     for old in ("UVDoc", "UVDoc_onnx"):
         (tmp_path / old).mkdir()
     downloads = []
@@ -49,10 +109,9 @@ def test_uvdoc_package_sources(tmp_path, monkeypatch, hoster, owner, formats, pa
         downloads.append(url)
         (parent / name).mkdir()
 
-    monkeypatch.setattr(models.hf_hub, "snapshot_download", snapshot)
-    monkeypatch.setattr(models.modelscope, "snapshot_download", snapshot)
-    monkeypatch.setattr(models, "aistudio_download", snapshot)
-    monkeypatch.setattr(models, "download_and_extract", extract)
+    monkeypatch.setattr(official_models.hf_hub, "snapshot_download", snapshot)
+    monkeypatch.setattr(official_models.modelscope, "snapshot_download", snapshot)
+    monkeypatch.setattr(official_models, "download_and_extract", extract)
 
     for _ in range(2):
         assert (
@@ -77,7 +136,7 @@ def test_uvdoc_package_sources(tmp_path, monkeypatch, hoster, owner, formats, pa
     ],
 )
 def test_official_model_cache(tmp_path, name, formats, package):
-    manager = models._ModelManager()
+    manager = official_models._ModelManager()
     manager._save_dir = tmp_path
     manager._hosters = []
     for cached in ("UVDoc", "UVDoc_onnx", package):
@@ -95,10 +154,10 @@ def test_uvdoc_hpi_with_onnx_cache(tmp_path, monkeypatch, paddle_cached):
     paddle_dir = tmp_path / "UVDoc_grid_v1"
     if paddle_cached:
         paddle_dir.mkdir()
-    hoster = models._BosModelHoster(tmp_path)
-    monkeypatch.setattr(models.official_models, "_save_dir", tmp_path)
-    monkeypatch.setattr(models.official_models, "_hosters", [hoster])
-    monkeypatch.setattr(models, "FILE_LOCK_DIR", tmp_path)
+    hoster = official_models._BosModelHoster(tmp_path)
+    monkeypatch.setattr(official_models.official_models, "_save_dir", tmp_path)
+    monkeypatch.setattr(official_models.official_models, "_hosters", [hoster])
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
     downloads = []
 
     def download(name, path):
@@ -125,19 +184,19 @@ def test_uvdoc_hpi_with_onnx_cache(tmp_path, monkeypatch, paddle_cached):
     "fmt,package", [("paddle", "UVDoc_grid_v1"), ("onnx", "UVDoc_grid_v1_onnx")]
 )
 def test_uvdoc_hoster_fallback(tmp_path, monkeypatch, fmt, package):
-    manager = models._ModelManager()
+    manager = official_models._ModelManager()
     manager._save_dir = tmp_path
-    bos = models._BosModelHoster(tmp_path)
-    ms = models._ModelScopeModelHoster(tmp_path)
+    bos = official_models._BosModelHoster(tmp_path)
+    ms = official_models._ModelScopeModelHoster(tmp_path)
     manager._hosters = [bos, ms]
-    monkeypatch.setattr(models, "FILE_LOCK_DIR", tmp_path)
+    monkeypatch.setattr(official_models, "FILE_LOCK_DIR", tmp_path)
     attempts = []
 
     def missing(name, path):
         attempts.append(("bos", name))
-        response = models.requests.Response()
+        response = official_models.requests.Response()
         response.status_code = 404
-        raise models.requests.HTTPError(response=response)
+        raise official_models.requests.HTTPError(response=response)
 
     def download(name, path):
         attempts.append(("modelscope", name))

@@ -725,7 +725,7 @@ class PretrainedConfig:
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         cache_dir = kwargs.pop("cache_dir", None)
         from_hf_hub = kwargs.pop("from_hf_hub", False)
-        from_aistudio = kwargs.pop("from_aistudio", False)
+        kwargs.pop("from_aistudio", None)  # Ignore the retired source option.
         subfolder = kwargs.pop("subfolder", "")
         if subfolder is None:
             subfolder = ""
@@ -756,7 +756,6 @@ class PretrainedConfig:
             subfolder,
             cache_dir=cache_dir,
             force_download=force_download,
-            from_aistudio=from_aistudio,
             from_hf_hub=from_hf_hub,
         )
         if resolved_config_file is None:

@@ -1142,7 +1142,7 @@ paddlex --pipeline table_recognition_v2 \
         --device gpu:0
 ```
 
-<b>注：</b>PaddleX 支持多个模型托管平台，官方模型默认优先从 HuggingFace 下载。PaddleX 也支持通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 设置优先使用的托管平台，目前支持 `huggingface`、`aistudio`、`bos`、`modelscope`，如优先使用 `bos`：`PADDLE_PDX_MODEL_SOURCE="bos"`；
+<b>注：</b> PaddleX 默认优先从 Hugging Face 下载官方模型。可通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 指定首选下载源，支持 `huggingface`、`modelscope` 和 `bos`。例如，设置 `PADDLE_PDX_MODEL_SOURCE=bos` 可优先从 BOS 下载。
 
 相关的参数说明可以参考[2.2 Python脚本方式集成](#22-python脚本方式集成)中的参数说明。支持同时指定多个设备以进行并行推理，详情请参考 [产线并行推理](../../instructions/parallel_inference.md#指定多个推理设备)。
 

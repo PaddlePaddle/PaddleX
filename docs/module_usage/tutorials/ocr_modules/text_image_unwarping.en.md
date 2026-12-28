@@ -94,7 +94,7 @@ Before running the following code, please download the [demo image](https://padd
 
 Keep `model_name="UVDoc"` when upgrading. PaddleX downloads the grid model into a separate cache. For offline inference, extract the [Paddle static model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1/resolve/archives/UVDoc_grid_v1_infer.tar) or [ONNX model](https://huggingface.co/PaddlePaddle/UVDoc_grid_v1_onnx/resolve/archives/UVDoc_grid_v1_onnx_infer.tar) and set `model_dir` to the extracted directory containing `inference.yml`. For ONNX, also set `engine="onnxruntime"`. The old `UVDoc_infer.tar` returns a full image and is incompatible with the grid predictor.
 
-To download from ModelScope, set `PADDLE_PDX_MODEL_SOURCE=modelscope` before starting Python. The [Paddle static model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) and [ONNX model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files) are also available there.
+PaddleX tries Hugging Face first by default. To use ModelScope first, set `PADDLE_PDX_MODEL_SOURCE=modelscope` before starting Python. The [Paddle static model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1/files) and [ONNX model](https://modelscope.cn/models/PaddlePaddle/UVDoc_grid_v1_onnx/files) are also available there.
 
 These grid models require the PaddleX Python predictor. The UltraInfer C++ UVDoc wrapper still expects the [original full-image model](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/UVDoc_infer.tar).
 
