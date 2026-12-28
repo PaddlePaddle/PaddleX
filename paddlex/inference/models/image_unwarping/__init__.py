@@ -28,10 +28,21 @@ def _load_uvdocnet():
     return UVDocNet
 
 
+def _build_grid_runner(*, model_name, model_config, default_builder, **kwargs):
+    # Early grid packages in caches and mirrors contain only Global.model_name.
+    if not model_config or "Hpi" not in model_config:
+        from ....modules.base.utils.pdparams2safetensors import build_inference_meta
+
+        model_config = {**(model_config or {}), **build_inference_meta(model_name)}
+    return default_builder(model_name=model_name, model_config=model_config, **kwargs)
+
+
 register_predictor_binding_map(
     WarpRunnerPredictor,
     {
-        "paddle_static": MODELS,
+        "paddle_static": create_binding_registration(
+            MODELS, runner_builder=_build_grid_runner
+        ),
         "paddle_dynamic": create_binding_registration(
             MODELS,
             runner_builder=create_pretrained_dynamic_runner_builder(
@@ -40,7 +51,7 @@ register_predictor_binding_map(
                 convert_from_hf=True,
             ),
         ),
-        "hpi": MODELS,
+        "hpi": create_binding_registration(MODELS, runner_builder=_build_grid_runner),
         "onnxruntime": MODELS,
     },
 )

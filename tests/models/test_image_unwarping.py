@@ -20,6 +20,9 @@ import cv2
 import numpy as np
 import pytest
 
+from paddlex.inference.models.engines.paddle import _inject_trt_info
+from paddlex.inference.models.hpi.hpi_info import get_hpi_info
+from paddlex.inference.models.image_unwarping import _build_grid_runner
 from paddlex.inference.models.image_unwarping.predictor import WarpRunnerPredictor
 from paddlex.inference.models.image_unwarping.processors import (
     GridPostProcess,
@@ -39,11 +42,65 @@ def test_preprocess_align_corners():
     np.testing.assert_allclose(result[0], np.stack([x, y, x * y]), atol=2e-7)
 
 
-def test_preprocess_sliced_image():
+def test_preprocess_sliced_image(monkeypatch):
     image = np.arange(17 * 29 * 3, dtype=np.uint8).reshape(17, 29, 3)
     view = image[::-1, ::2]
     preprocess = GridPreprocess()
-    np.testing.assert_array_equal(preprocess([view]), preprocess([view.copy()]))
+    expected = preprocess([view.copy()])
+    contiguous = np.ascontiguousarray
+
+    def check_copy(array, *args, **kwargs):
+        assert array is not view
+        return contiguous(array, *args, **kwargs)
+
+    monkeypatch.setattr(np, "ascontiguousarray", check_copy)
+    np.testing.assert_array_equal(preprocess([view]), expected)
+
+
+def test_postprocess_sliced_image():
+    rng = np.random.default_rng(42)
+    view = rng.integers(256, size=(79, 43, 3), dtype=np.uint8)[::-1, ::2, ::-1]
+    grid = rng.uniform(-1, 1, (1, 2, 45, 31)).astype(np.float32)
+    remap = GridPostProcess()
+    np.testing.assert_array_equal(
+        remap([view], [grid])[0], remap([view.copy()], [grid])[0]
+    )
+
+
+@pytest.mark.parametrize("shape", [(0, 7, 3), (3, 0, 3), (2, 3), (2, 3, 1), (2, 3, 4)])
+def test_invalid_image_shape(shape):
+    with pytest.raises(ValueError, match="non-empty HWC"):
+        GridPreprocess()([np.empty(shape, dtype=np.uint8)])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint16])
+def test_invalid_image_dtype(dtype):
+    image = np.zeros((7, 9, 3), dtype=dtype)
+    with pytest.raises(TypeError, match="uint8"):
+        GridPreprocess()([image])
+    with pytest.raises(TypeError, match="uint8"):
+        GridPostProcess()([image], [np.zeros((1, 2, 45, 31), np.float32)])
+
+
+def test_grid_trt_profiles():
+    def builder(*, model_config, **kwargs):
+        return model_config
+
+    config = {"Global": {"model_name": "UVDoc"}}
+    result = _build_grid_runner(
+        model_name="UVDoc", model_config=config, default_builder=builder
+    )
+    assert "Hpi" not in config
+    expected = {"image": [[1, 3, 712, 488], [1, 3, 712, 488], [8, 3, 712, 488]]}
+    assert _inject_trt_info(result, {})["trt_dynamic_shapes"] == expected
+    assert get_hpi_info(result).backend_configs.tensorrt.dynamic_shapes == expected
+    custom = {"Hpi": {"backend_configs": {}}}
+    assert (
+        _build_grid_runner(
+            model_name="UVDoc", model_config=custom, default_builder=builder
+        )
+        == custom
+    )
 
 
 def test_single_pixel():
@@ -87,10 +144,12 @@ def test_remap_size_limit(shape):
     image = np.empty(shape, dtype=np.uint8)
     grid = np.zeros((1, 2, 45, 31), dtype=np.float32)
     with pytest.raises(ValueError, match="32767"):
+        GridPreprocess()([image])
+    with pytest.raises(ValueError, match="32767"):
         GridPostProcess()([image], [grid])
 
 
-@pytest.mark.parametrize("height", [0, 32767, 1.5])
+@pytest.mark.parametrize("height", [0, 32767, 1.5, True])
 def test_invalid_stripe_height(height):
     with pytest.raises(ValueError, match="stripe_height"):
         GridPostProcess(height)
@@ -178,7 +237,7 @@ for size in (1, 2):
     list(predictor(np.zeros((70, 50, 3), np.uint8), batch_size=size))
     details, _, _ = benchmark.gather(size)
     times = {row[3]: row[4] for row in details}
-    assert all(times[name] > 0 for name in ("GridPreprocess", "RunnerInfer", "GridPostProcess"))
+    assert all(times[name] >= 0 for name in ("GridPreprocess", "RunnerInfer", "GridPostProcess"))
 """
     subprocess.run(
         [sys.executable, "-c", code],

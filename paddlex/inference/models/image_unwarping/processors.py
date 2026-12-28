@@ -25,13 +25,14 @@ if is_dep_available("opencv-contrib-python"):
 _REMAP_LIMIT = 32767
 
 
-def grid_image(image):
-    """Prepare a contiguous BGR image for sampling and OpenCV remapping."""
+def _validate_image(image):
+    """Validate the BGR input without copying strided image views."""
     if image.ndim != 3 or image.shape[2] != 3 or image.size == 0:
         raise ValueError("UVDoc expects a non-empty HWC image with 3 channels")
+    if image.dtype != np.uint8:
+        raise TypeError(f"UVDoc expects a uint8 BGR image, got {image.dtype}")
     if max(image.shape[:2]) >= _REMAP_LIMIT:
         raise ValueError("cv2.remap requires image height and width below 32767")
-    return np.ascontiguousarray(image, dtype=np.uint8)
 
 
 def _axis(source, target):
@@ -53,7 +54,7 @@ class GridPreprocess:
         return batch
 
     def _resize(self, image, result):
-        image = grid_image(image)
+        _validate_image(image)
         left, right, x = _axis(image.shape[1], 488)
         top, bottom, y = _axis(image.shape[0], 712)
         y = y[:, None]
@@ -90,7 +91,8 @@ class GridPostProcess:
         return [self._remap(image, grid) for image, grid in zip(imgs, grids)]
 
     def _remap(self, image, grid):
-        image = grid_image(image)
+        _validate_image(image)
+        image = np.ascontiguousarray(image)
         h, w = image.shape[:2]
         left, right, x = _axis(31, w)
         top, bottom, y = _axis(45, h)

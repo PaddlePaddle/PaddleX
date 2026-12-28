@@ -83,3 +83,67 @@ def test_official_model_cache(tmp_path, name, formats, package):
     for cached in ("UVDoc", "UVDoc_onnx", package):
         (tmp_path / cached).mkdir()
     assert manager.get_model_path(name, model_formats=formats) == tmp_path / package
+
+
+@pytest.mark.parametrize("paddle_cached", [False, True])
+def test_uvdoc_hpi_with_onnx_cache(tmp_path, monkeypatch, paddle_cached):
+    from paddlex.inference.models import _resolve_local_model_dir
+    from paddlex.inference.models.engines.hpi import HPIEngine
+
+    onnx_dir = tmp_path / "UVDoc_grid_v1_onnx"
+    onnx_dir.mkdir()
+    paddle_dir = tmp_path / "UVDoc_grid_v1"
+    if paddle_cached:
+        paddle_dir.mkdir()
+    hoster = models._BosModelHoster(tmp_path)
+    monkeypatch.setattr(models.official_models, "_save_dir", tmp_path)
+    monkeypatch.setattr(models.official_models, "_hosters", [hoster])
+    monkeypatch.setattr(models, "FILE_LOCK_DIR", tmp_path)
+    downloads = []
+
+    def download(name, path):
+        downloads.append(name)
+        path.mkdir()
+
+    monkeypatch.setattr(hoster, "_download", download)
+
+    def resolve(**config):
+        return _resolve_local_model_dir(
+            inference_engine=HPIEngine(),
+            engine_config=config,
+            model_name="UVDoc",
+            model_dir=None,
+            model_dir_resolved=None,
+        )
+
+    assert resolve(auto_config=True) == paddle_dir
+    assert resolve(auto_config=False, backend="onnxruntime") == onnx_dir
+    assert downloads == ([] if paddle_cached else ["UVDoc_grid_v1"])
+
+
+@pytest.mark.parametrize(
+    "fmt,package", [("paddle", "UVDoc_grid_v1"), ("onnx", "UVDoc_grid_v1_onnx")]
+)
+def test_uvdoc_hoster_fallback(tmp_path, monkeypatch, fmt, package):
+    manager = models._ModelManager()
+    manager._save_dir = tmp_path
+    bos = models._BosModelHoster(tmp_path)
+    ms = models._ModelScopeModelHoster(tmp_path)
+    manager._hosters = [bos, ms]
+    monkeypatch.setattr(models, "FILE_LOCK_DIR", tmp_path)
+    attempts = []
+
+    def missing(name, path):
+        attempts.append(("bos", name))
+        response = models.requests.Response()
+        response.status_code = 404
+        raise models.requests.HTTPError(response=response)
+
+    def download(name, path):
+        attempts.append(("modelscope", name))
+        path.mkdir()
+
+    monkeypatch.setattr(bos, "_download", missing)
+    monkeypatch.setattr(ms, "_download", download)
+    assert manager.get_model_path("UVDoc", model_formats=(fmt,)) == tmp_path / package
+    assert attempts == [("bos", package), ("modelscope", package)]
