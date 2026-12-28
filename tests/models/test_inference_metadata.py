@@ -14,12 +14,33 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from paddlex.inference.models import create_predictor
 from paddlex.inference.models.engines.hpi import HPIEngine, HPIRunner
+from paddlex.inference.models.engines.paddle import (
+    PaddleStaticEngine,
+    PaddleStaticRunner,
+)
+from paddlex.inference.models.layout_analysis.predictor import (
+    LayoutAnalysisRunnerPredictor,
+)
 from paddlex.inference.utils import official_models
 from paddlex.modules.base.weight_converter import WeightConverter
+
+
+def _write_paddle_model(model, model_dir):
+    (model_dir / "inference.json").touch()
+    (model_dir / "inference.pdiparams").touch()
+    config = SimpleNamespace(
+        Global=SimpleNamespace(model=model),
+        Pdparams2safetensors={
+            "input_path": model_dir / "model.pdparams",
+            "output_dir": model_dir,
+        },
+    )
+    WeightConverter(config)._save_inference_yml()
 
 
 @pytest.mark.parametrize("model", ["PP-OCRv5_mobile_det", "UVDoc", "PP-DocLayoutV3"])
@@ -36,16 +57,7 @@ def test_official_model_hpi_metadata(monkeypatch, tmp_path, model):
         assert package.startswith(model)
         assert not package.endswith(("_onnx", "_safetensors"))
         model_dir.mkdir()
-        (model_dir / "inference.json").touch()
-        (model_dir / "inference.pdiparams").touch()
-        config = SimpleNamespace(
-            Global=SimpleNamespace(model=model),
-            Pdparams2safetensors={
-                "input_path": tmp_path / "model.pdparams",
-                "output_dir": model_dir,
-            },
-        )
-        WeightConverter(config)._save_inference_yml()
+        _write_paddle_model(model, model_dir)
 
     def capture_config(self, *, model_dir, model_file_prefix, config):
         # Stop at the native runtime boundary, after HPIConfig validation.
@@ -67,3 +79,62 @@ def test_official_model_hpi_metadata(monkeypatch, tmp_path, model):
     for low, opt, high in shapes.values():
         assert len(low) == len(opt) == len(high) > 0
         assert all(0 < a <= b <= c for a, b, c in zip(low, opt, high))
+
+
+@pytest.mark.parametrize(
+    "config, error",
+    [
+        ({"hpi": {}, "cpu_threads": 2}, "cannot mix"),
+        (
+            {"paddle_static": {"cpu_threads": "bad"}},
+            "Invalid paddle_static engine_config",
+        ),
+    ],
+)
+def test_invalid_engine_config_rejected_before_runtime(tmp_path, config, error):
+    _write_paddle_model("PP-DocLayoutV3", tmp_path)
+    with pytest.raises(ValueError, match=error):
+        create_predictor(
+            "PP-DocLayoutV3", model_dir=tmp_path, device="cpu", engine_config=config
+        )
+
+
+def test_layout_predictor_with_bucketed_engine_config(monkeypatch, tmp_path):
+    """Resolve paddle to paddle_static and exercise layout preprocessing and reading order."""
+    _write_paddle_model("PP-DocLayoutV3", tmp_path)
+    page = np.zeros((40, 80, 3), dtype=np.uint8)
+
+    def capture_config(self, *, config, **kwargs):
+        assert config["cpu_threads"] == 2
+        assert config["device_type"] == "cpu"
+        assert config.get("device_id") is None
+        self._config = config
+
+    def infer(self, inputs):
+        size, image, scale = inputs
+        assert image.shape == tuple(self._config["trt_dynamic_shapes"]["image"][1])
+        np.testing.assert_array_equal(size, [image.shape[-2:]])
+        np.testing.assert_allclose(scale, size / page.shape[:2])
+        # The last column encodes reading order, opposite to detection order.
+        boxes = np.array(
+            [[0, 0.9, 2, 3, 16, 17, 1], [1, 0.8, 31, 4, 51, 20, 0]], dtype=np.float32
+        )
+        return [boxes, np.array([2], dtype=np.int32)]
+
+    monkeypatch.setattr(PaddleStaticEngine, "ensure_environment", lambda self: None)
+    monkeypatch.setattr(PaddleStaticRunner, "__init__", capture_config)
+    monkeypatch.setattr(PaddleStaticRunner, "__call__", infer)
+    predictor = create_predictor(
+        "PP-DocLayoutV3",
+        model_dir=tmp_path,
+        device="cpu",
+        engine="paddle",
+        engine_config={
+            "hpi": {"backend": "paddle"},
+            "paddle_static": {"cpu_threads": "2", "device_type": "gpu", "device_id": 4},
+        },
+    )
+    assert isinstance(predictor, LayoutAnalysisRunnerPredictor)
+    boxes = next(predictor(page))["boxes"]
+    assert [box["cls_id"] for box in boxes] == [1, 0]
+    assert [box["order"] for box in boxes] == [1, 2]

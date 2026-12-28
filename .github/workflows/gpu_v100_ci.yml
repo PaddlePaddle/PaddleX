@@ -106,7 +106,8 @@ jobs:
                   ))
                   or path in ci_tests
                   or path in {
-                      "main.py", "paddlex/engine.py", "paddlex/model.py", "paddlex/paddlex_cli.py",
+                      "install_pdx.py", "main.py", "paddlex/__init__.py", "paddlex/__main__.py",
+                      "paddlex/engine.py", "paddlex/model.py", "paddlex/paddlex_cli.py", "paddlex/version.py",
                       "setup.py", "pyproject.toml", "tools/prepare_gpu_ci.py", "tools/parallel_gpu_ci.sh",
                       "tools/report_gpu_ci.py", "tools/run_ocr_gpu_ci.py",
                   }

@@ -496,7 +496,13 @@ def test_shared_detection_predictors():
 
 
 @pytest.mark.parametrize(
-    "path", ["setup.py", "paddlex/utils/result_saver.py", "paddlex/utils/flags.py"]
+    "path",
+    [
+        "setup.py",
+        "paddlex/version.py",
+        "paddlex/utils/result_saver.py",
+        "paddlex/utils/flags.py",
+    ],
 )
 def test_training_smoke_keeps_consumers(path):
     modules, pipelines, _ = ADAPTER["select_cases"]([path], "")
@@ -531,6 +537,36 @@ def test_shared_input_keeps_specialized_consumers(relative, expected):
     )
     assert modules == {TABLE, "text_recognition", "ts_classification"}
     assert expected | TABLE_CASES <= pipelines
+
+
+@pytest.mark.parametrize(
+    "name", ["pedestrian_attribute_recognition", "vehicle_attribute_recognition"]
+)
+def test_attribute_config_only_runs_its_own_pipeline(name):
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        [f"paddlex/configs/pipelines/{name}.yaml"], "pipeline"
+    )
+    assert not modules
+    assert pipelines == {name, "PP-StructureV3"}
+
+
+def test_mixed_document_pipeline_configs():
+    select = ADAPTER["select_cases"]
+    config = "paddlex/configs/pipelines/"
+    paths = [config + "PP-StructureV3.yaml", config + "table_recognition.yaml"]
+    assert select(paths, "pipeline") == (set(), TABLE_CASES, set())
+    paths = [config + "doc_preprocessor.yaml", config + "image_classification.yaml"]
+    expected = TABLE_CASES | {
+        "image_classification",
+        "OCR",
+        "seal_recognition",
+        "formula_recognition",
+    }
+    assert select(paths, "pipeline") == (set(), expected, set())
+    model = "paddlex/inference/models/semantic_segmentation/predictor.py"
+    modules, pipelines, _ = select([*paths, model], "inference")
+    assert modules == {"semantic_segmentation"}
+    assert pipelines == expected | modules
 
 
 def test_unknown_pipeline_and_mixed_domains():
@@ -589,3 +625,42 @@ def test_empty_predictions_or_changed_driver(tmp_path):
         ADAPTER["restrict_cases"](
             DRIVER.replace("check_pipeline", "other"), tmp_path, "inference", selection
         )
+
+
+@pytest.mark.parametrize("phase", ["Train", "Evaluate", "Predict", "Export", "All"])
+def test_training_manifest_respects_blocked_phases(tmp_path, phase):
+    (tmp_path / "pr_list.txt").write_text(
+        "".join(
+            f"config_path:paddlex/configs/modules/{TABLE}/{name}.yaml\n"
+            for name in ("A", "B")
+        )
+    )
+    (tmp_path / "black_list.txt").write_text(f"{phase}:A\n")
+    selection = ADAPTER["select_cases"]([TABLE_TRAIN], "")
+    ADAPTER["restrict_cases"](DRIVER, tmp_path, "", selection)
+    actual = set((tmp_path / "gpu_expected").read_text().splitlines())
+    expected = {f"pipeline/{p}" for p in TABLE_CASES} | {f"{TABLE}/dataset"}
+    phases = {"train", "evaluate", "predict", "export"}
+    expected.update(f"{TABLE}/B/{item}" for item in phases)
+    if phase != "All":
+        expected.update(f"{TABLE}/A/{item}" for item in phases - {phase.lower()})
+    assert actual == expected
+
+
+def test_one_module_without_training_keeps_full_suite(tmp_path):
+    (tmp_path / "pr_list.txt").write_text(
+        f"config_path:paddlex/configs/modules/{TABLE}/Example.yaml\n"
+        "config_path:paddlex/configs/modules/text_recognition/Other.yaml\n"
+    )
+    (tmp_path / "black_list.txt").write_text("Train:Example\n")
+    selection = ADAPTER["select_cases"](
+        [TABLE_TRAIN, "paddlex/modules/text_recognition/trainer.py"], ""
+    )
+    assert ADAPTER["restrict_cases"](DRIVER, tmp_path, "", selection) == DRIVER
+    assert not (tmp_path / "gpu_expected").exists()
+
+
+def test_install_smoke_missing_catalog_falls_back_to_parallel(tmp_path, monkeypatch):
+    driver = configure(tmp_path, monkeypatch, paths=["setup.py"])
+    assert not (driver.parent / "gpu_expected").exists()
+    assert "parallel_gpu_ci.sh" in driver.read_text()

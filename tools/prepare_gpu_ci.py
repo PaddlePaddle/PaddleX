@@ -200,6 +200,7 @@ _SMOKE_PIPELINES = {"image_classification", "OCR"}
 # These affect the training entry point, including non-prediction result saving.
 _TRAIN_SMOKE = {
     "setup.py",
+    "paddlex/version.py",
     "requirements.txt",
     "pyproject.toml",
     "paddlex/utils/result_saver.py",
@@ -282,15 +283,22 @@ def select_cases(paths, scope):
         else:
             config = re.fullmatch(r"paddlex/configs/pipelines/([^/]+)\.yaml", path)
             if config:
-                name = {
-                    "ts_forecast": "ts_forecasting",
-                    "OCR": "ocr",
-                    "3d_bev_detection": "m_3d_bev_detection",
-                }.get(config[1], config[1])
-                if name not in PIPELINES or config[1] not in PIPELINES[name]:
-                    # A new config may have an upstream case we don't know yet.
-                    return
-                pipelines.update(PIPELINES[name])
+                name = config[1]
+                if name == "PP-StructureV3" or name in _ATTRIBUTES:
+                    pipelines.add(name)
+                elif name == "doc_preprocessor":
+                    # PaddleTest blocks the standalone case. Use its consumers.
+                    pipelines.update(PIPELINES[name])
+                else:
+                    source = {
+                        "ts_forecast": "ts_forecasting",
+                        "OCR": "ocr",
+                        "3d_bev_detection": "m_3d_bev_detection",
+                    }.get(name, name)
+                    if name not in PIPELINES.get(source, ()):
+                        # A new config may have an upstream case we don't know yet.
+                        return
+                    pipelines.update(PIPELINES[source])
                 continue
             entry = re.fullmatch(
                 r"(paddlex/inference|tests(?:/inference)?)/(models|pipelines)/([^/]+)/(.+\.py)",
@@ -348,7 +356,7 @@ def restrict_cases(script, ci, scope, selection):
     modules, pipelines, configs = selection
     blocked = set((ci / "black_list.txt").read_text().splitlines())
     expected = {"pipeline/" + name for name in pipelines}
-    predictions, included = set(), set()
+    predictions, training, included = set(), set(), set()
     for line in (ci / "pr_list.txt").read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
@@ -367,10 +375,18 @@ def restrict_cases(script, ci, scope, selection):
         if not scope:
             expected.add(f"{module}/dataset")
             for phase in ("train", "evaluate", "export"):
+                if f"{phase.capitalize()}:{model}" in blocked:
+                    continue
                 expected.add(f"{module}/{model}/{phase}")
+                if phase == "train":
+                    training.add(module)
 
     # An unlisted config cannot be covered by a different model in its module.
-    if configs - included or predictions != modules:
+    if (
+        configs - included
+        or predictions != modules
+        or (not scope and training != modules)
+    ):
         print("GPU selection unavailable in PaddleTest. Keeping the original scope.")
         return script
 
@@ -472,9 +488,12 @@ def prepare(driver):
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
         paths = changed_paths(os.environ.get("CI_BASE_SHA"))
         selection = select_cases(paths, scope)
+        narrowed = False
         if selection:
-            script = restrict_cases(script, driver.parent, scope, selection)
-        if not scope and (selection or needs_distributed(paths)):
+            filtered = restrict_cases(script, driver.parent, scope, selection)
+            narrowed = filtered != script
+            script = filtered
+        if not scope and (narrowed or needs_distributed(paths)):
             print("GPU scope: distributed training regression")
         elif scope in ("", "inference", "pipeline"):
             # The console reporter matches this line exactly. The plan shows the scope.

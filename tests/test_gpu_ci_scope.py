@@ -483,6 +483,10 @@ def test_mixed_ocr_and_inference_metadata(tmp_path):
         "tests/test_distributed.py",
         "paddlex/repo_apis/base/runner.py",
         "paddlex/utils/device.py",
+        "install_pdx.py",
+        "paddlex/__init__.py",
+        "paddlex/__main__.py",
+        "paddlex/version.py",
         "paddlex/engine.py",
         "paddlex/repo_manager/repo.py",
         "paddlex/utils/result_saver.py",
@@ -491,9 +495,10 @@ def test_mixed_ocr_and_inference_metadata(tmp_path):
         "requirements.txt",
     ],
 )
-def test_risk_overrides_inference_and_tests(tmp_path, risk):
-    result = select_paths(tmp_path, [risk, MODEL, METADATA, "tests/test_shapes.py"])
-    assert result["GPU"] == "true"
+@pytest.mark.parametrize("other_paths", [[], [MODEL, METADATA, "tests/test_shapes.py"]])
+def test_risk_requires_full_scope(tmp_path, risk, other_paths):
+    result = select_paths(tmp_path, [risk, *other_paths])
+    assert result["GPU"] == "true" and result["SUITE"] == "all"
     assert not result["TEST_RANGE"] and not result["OCR_CASES"]
 
 

@@ -31,14 +31,16 @@ first parent and consider both paths of a rename.
 | Shared inference or unrecognized low-risk code | Representative text recognition and time-series predictions, image classification, OCR and PP-StructureV3. Mapped consumers stay in the selection. |
 | Pipeline-only changes outside the map | Representative pipelines including PP-StructureV3. Unknown pipeline configurations keep the broader suite. |
 | Known training modules | Dataset checks and every available PR model phase for those modules, with the original device settings. |
-| Package metadata or selected training helpers | Representative text recognition and time-series training with evaluation, prediction, export and downstream pipelines. |
-| Training infrastructure, launchers, mixed training and inference, or GPU execution logic | Broad regression. Manual and nightly dispatches retain full distributed coverage. |
+| Package metadata (including `paddlex/version.py`) or selected training helpers | Representative text recognition and time-series training with evaluation, prediction, export and downstream pipelines. |
+| Package initialization, CLI and installation entry points, training infrastructure, launchers, mixed training and inference, or GPU execution logic | Broad regression. Manual and nightly dispatches retain full distributed coverage. |
 
 The [PaddleTest adapter](../tools/prepare_gpu_ci.py) keeps broad inference
 coverage for shared classification backbones. A changed model configuration
 must appear in the downloaded PR list to narrow training. Selected runs
 compare completed model phases and downstream pipelines with the expected
-list. Missing or duplicate cases fail CI. Smoke cases check common
+list. Training selection respects PaddleTest's per-phase exclusions and
+requires at least one trainable model and one prediction per module.
+Missing or duplicate cases fail CI. Smoke cases check common
 execution paths. They cannot guarantee coverage of a model absent from
 PaddleTest, so include focused regression tests with new functionality.
 
