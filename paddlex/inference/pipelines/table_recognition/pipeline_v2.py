@@ -730,6 +730,43 @@ class _TableRecognitionPipelineV2(BasePipeline):
 
         return overall_ocr_res
 
+    def _split_page_ocr_boxes_by_table_cells(
+        self, cells_det_results, table_ocr_pred, table_img, table_box
+    ):
+        """
+        Split the OCR boxes of a table region by the table cells.
+
+        The cells are detected on the table image, so their coordinates are
+        relative to that image, while the OCR boxes are relative to the whole
+        page. The OCR boxes are moved into the table image frame before the
+        split and moved back afterwards, so the returned boxes stay in page
+        coordinates.
+
+        Args:
+            cells_det_results (list): Cell boxes [x1, y1, x2, y2] relative to the table image.
+            table_ocr_pred (dict): OCR result of the table region, with 'rec_boxes' in page coordinates.
+            table_img (np.array): The table image on which the cells were detected.
+            table_box (list): The table box [x1, y1, x2, y2] in page coordinates.
+
+        Returns:
+            dict: The split OCR result, with 'rec_boxes' in page coordinates.
+        """
+        origin = np.array([table_box[0], table_box[1], table_box[0], table_box[1]])
+        limit = np.array([table_img.shape[1], table_img.shape[0]] * 2, dtype=np.float64)
+        boxes = np.asarray(table_ocr_pred["rec_boxes"], dtype=np.float64).reshape(-1, 4)
+        # Boxes crossing the table border are cut to the table image, so that
+        # every region cropped from it below is valid.
+        boxes = np.minimum(np.maximum(boxes - origin, 0.0), limit)
+        table_ocr_pred["rec_boxes"] = boxes.tolist()
+        table_ocr_pred = self.split_ocr_bboxes_by_table_cells(
+            cells_det_results, table_ocr_pred, table_img
+        )
+        table_ocr_pred["rec_boxes"] = [
+            [x1 + origin[0], y1 + origin[1], x2 + origin[0], y2 + origin[1]]
+            for x1, y1, x2, y2 in table_ocr_pred["rec_boxes"]
+        ]
+        return table_ocr_pred
+
     def gen_ocr_with_table_cells(self, ori_img, cells_bboxes):
         """
         Splits OCR bounding boxes by table cells and retrieves text.
@@ -1069,8 +1106,8 @@ class _TableRecognitionPipelineV2(BasePipeline):
                     table_ocr_pred = get_sub_regions_ocr_res(
                         overall_ocr_res, table_box_copy
                     )
-                    table_ocr_pred = self.split_ocr_bboxes_by_table_cells(
-                        table_cells_result, table_ocr_pred, image_array
+                    table_ocr_pred = self._split_page_ocr_boxes_by_table_cells(
+                        table_cells_result, table_ocr_pred, image_array, table_box
                     )
                     cells_texts_list = []
                 else:
