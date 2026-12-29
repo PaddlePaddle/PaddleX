@@ -87,7 +87,7 @@ def configure_structure(ci):
     )
 
 
-def prepare_prediction_setup(setup):
+def prepare_suite_setup(setup, *, baked=False):
     """Keep PaddleTest's editable base install and environment check."""
     # The upstream condition runs the training repo installer even for a
     # pipeline PR. CI_DEBUG also disables real tests, so never use it here.
@@ -100,17 +100,24 @@ def prepare_prediction_setup(setup):
         "pip freeze > all_packages.txt",
         'cmd="${PYTHON_PATH} ${BASE_PATH}/tools.py --check_env"',
     )
+    mode = "suite installation" if baked else "prediction setup"
     offset = 0
     for marker in markers:
         if setup.count(marker) != 1 or marker not in setup[offset:]:
-            raise ValueError(f"Unexpected PaddleTest prediction setup: {marker}")
+            raise ValueError(f"Unexpected PaddleTest {mode}: {marker}")
         offset = setup.index(marker) + len(marker)
+    message = "training suites skipped"
+    if baked:
+        # Retain the editable PR installation without undoing the training
+        # suites' final dependency resolution (in particular NumPy).
+        editable = markers[0]
+        setup = setup.replace(editable, editable.replace(" -e ", " --no-deps -e "))
+        message = "using preinstalled training suites"
     # Preserve the original installer and retries for explicit suite requests.
     return setup.replace(
         installer,
         "if [[ -z $MODE ]]; then\n"
-        '    echo "GPU setup: training suites skipped"\n'
-        + installer.replace("if ", "elif ", 1),
+        f'    echo "GPU setup: {message}"\n' + installer.replace("if ", "elif ", 1),
     )
 
 
@@ -134,7 +141,7 @@ def prepare_parallel(script, ci, scope=""):
             if section.count(marker) != 1 or script.count(marker) != 1:
                 raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
     if scope in ("inference", "pipeline"):
-        setup = prepare_prediction_setup(setup)
+        setup = prepare_suite_setup(setup)
     # Leave batch sizes, dataset sizes, epochs, blacklists and all model checks
     # unchanged. Each module (including the dataset it rewrites) has one owner.
     if scope == "inference":
@@ -328,6 +335,14 @@ def select_cases(paths, scope):
                         return
                     pipelines.update(PIPELINES[source])
                 continue
+            # The pipeline base, parallel dispatch and common components
+            # span multiple groups. Leave PaddleTest's pipeline loop intact
+            # so it also exercises newly enabled pipelines.
+            if re.fullmatch(
+                r"(?:paddlex/inference|tests(?:/inference)?)/pipelines/(?:[^/]+\.py|components/.+)",
+                path,
+            ):
+                return
             entry = re.fullmatch(
                 r"(paddlex/inference|tests(?:/inference)?)/(models|pipelines)/([^/]+)/(.+\.py)",
                 path,
@@ -341,6 +356,9 @@ def select_cases(paths, scope):
                 if name in PIPELINES:
                     pipelines.update(PIPELINES[name])
                 else:
+                    if name == "pp_doctranslation":
+                        # Layout parsing imports the translation MarkdownResult.
+                        pipelines.update(PIPELINES["layout_parsing"])
                     smoke = True
                 continue
             # Classification backbones also feed detection, OCR and tables.
@@ -357,6 +375,10 @@ def select_cases(paths, scope):
                 pipelines.update(PIPELINES.get(name, ()))
                 if name == "image_unwarping":
                     pipelines.update(PIPELINES["doc_preprocessor"])
+                elif name == "doc_vlm":
+                    # SLANeXt and PP-FormulaNet share the GOT-OCR2 encoder.
+                    modules.add("table_structure_recognition")
+                    pipelines.update(PIPELINES["formula_recognition"])
                 smoke = True
                 continue
 
@@ -508,6 +530,18 @@ def needs_distributed(paths):
     )
 
 
+def prepare_environment(script, *, baked, cached):
+    """Reuse verified assets without removing the driver's environment checks."""
+    if baked:
+        script = prepare_suite_setup(script, baked=True)
+    if cached:
+        download = "${BASE_PATH}/tools.py --download_dataset "
+        if script.count(download) != 1:
+            raise ValueError("Unexpected PaddleTest dataset downloader")
+        script = script.replace(download, "tools/gpu_ci_cache.py --download_dataset ")
+    return script
+
+
 def prepare(driver):
     configure_structure(driver.parent)
     script = prepare_driver(driver.read_text(encoding="utf-8"))
@@ -515,6 +549,12 @@ def prepare(driver):
     scope = os.environ.get("TEST_RANGE", "")
     if not scope:
         script = isolate_model_epochs(script)
+        if os.environ.get("AGILE_PULL_ID"):
+            script = prepare_environment(
+                script,
+                baked=os.environ.get("PDX_CI_BAKED_SUITES") == "1",
+                cached=Path("/ci-cache/manifest.json").is_file(),
+            )
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
         paths = changed_paths(os.environ.get("CI_BASE_SHA"))
         selection = select_cases(paths, scope)

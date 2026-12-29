@@ -101,6 +101,12 @@ def sample(root, name):
     path = root / name
     if path.exists():
         return path
+    if Path("/ci-cache/manifest.json").is_file():
+        from gpu_ci_cache import sample as cached_sample
+
+        cached = cached_sample(name, SAMPLES[name])
+        if cached is not None:
+            return cached
     prefix = "" if name == "general_formula_recognition.png" else "imgs/"
     url = (
         f"https://paddle-model-ecology.bj.bcebos.com/paddlex/{prefix}demo_image/{name}"
@@ -244,6 +250,11 @@ async def run_parallel(root, cases):
     names = dict.fromkeys(CASES[c][0] for c in cases)
     samples = {name: sample(root, name) for name in names}
     envs = [worker_env(root, card) for card in range(2)]
+    if Path("/ci-cache/manifest.json").is_file():
+        from gpu_ci_cache import seed
+
+        for env in envs:
+            seed(env)
     models = [case for case in cases if case in MODELS]
     await run_cases(0, models, samples, envs[0])
 

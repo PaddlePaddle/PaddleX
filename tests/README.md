@@ -29,6 +29,7 @@ first parent and consider both paths of a rename.
 | OCR, document preprocessing or layout | Union of the matching OCR groups. Model lookup and HPI metadata changes can accompany these groups with the metadata CPU test and extra OCR coverage. |
 | Known models or pipelines | Affected modules and downstream pipelines, including shared detection consumers. |
 | Shared inference or unrecognized low-risk code | Representative text recognition and time-series predictions, image classification, OCR and PP-StructureV3. Mapped consumers stay in the selection. |
+| Shared pipeline base, parallel scheduler or components | All active PaddleTest pipelines, with official predictions for mixed inference changes. |
 | Pipeline-only changes outside the map | Representative pipelines including PP-StructureV3. Unknown pipeline configurations keep the broader suite. |
 | Known training modules | Dataset checks and every available PR model phase for those modules, with the original device settings. |
 | Package metadata (including `paddlex/version.py`) or selected training helpers | Representative text recognition and time-series training with evaluation, prediction, export and downstream pipelines. |
@@ -66,3 +67,18 @@ when the GPU queue is idle. A full dispatch on that branch publishes
 GPU run. A later schedule can repair a missing result for the current
 commit without repeating a successful regression. Scheduling and reporting
 changes alone require [the nightly tests](test_nightly_gpu.py) on CPU.
+
+### GPU environment
+
+The reviewed runner selects a fixed image for each disposable container.
+Ordinary prediction jobs can reuse Paddle. Training jobs can also reuse the
+suite sources, packages and compiled operators after the image validates
+the installation inputs against the checkout. The editable install still
+uses the code under test. Dispatches, dependency, installer, suite API and
+native operator changes take the cold path. Keep that path working on
+runners without accelerated images.
+
+PRs can consume a host-verified read-only asset snapshot at `/ci-cache`.
+Each worker uses writable local directories and private copies of mutable
+datasets. Missing assets use the normal downloader. The GPU workflow sets
+BOS as the preferred model source for every scope, including dispatches.

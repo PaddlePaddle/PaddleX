@@ -35,6 +35,7 @@ jobs:
       gpu: ${{ steps.scope.outputs.GPU }}
       test_range: ${{ steps.scope.outputs.TEST_RANGE }}
       ocr_cases: ${{ steps.scope.outputs.OCR_CASES }}
+      profile: ${{ steps.scope.outputs.PROFILE }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -71,6 +72,7 @@ jobs:
           ci_tests = {
               "tests/test_gpu_ci_report.py", "tests/test_gpu_ci_scope.py",
               "tests/test_ocr_gpu_ci.py", "tests/test_parallel_gpu_ci.py",
+              "tests/test_gpu_ci_cache.py",
           }
           nightly_test = "tests/test_nightly_gpu.py"
           nightly = {nightly_test, ".github/workflows/nightly_gpu.yml", ".github/workflows/nightly_gpu_status.yml"}
@@ -109,7 +111,7 @@ jobs:
                       "install_pdx.py", "main.py", "paddlex/__init__.py", "paddlex/__main__.py",
                       "paddlex/engine.py", "paddlex/model.py", "paddlex/paddlex_cli.py", "paddlex/version.py",
                       "setup.py", "pyproject.toml", "tools/prepare_gpu_ci.py", "tools/parallel_gpu_ci.sh",
-                      "tools/report_gpu_ci.py", "tools/run_ocr_gpu_ci.py",
+                      "tools/report_gpu_ci.py", "tools/run_ocr_gpu_ci.py", "tools/gpu_ci_cache.py",
                   }
                   or re.search(r"(?:^|/)requirements[^/]*[.]txt$", path)
                   or "distributed" in path or "launch" in path
@@ -261,7 +263,28 @@ jobs:
               # Exercise the new runner itself in addition to the full regression.
               cases = "verify"
 
+          # The broker maps these hints to pinned images. A cold installation
+          # exercises packaging, repo checkout and native builds on every dispatch.
+          def needs_install(path):
+              return (
+                  path in {
+                      "install_pdx.py", "setup.py", "pyproject.toml", "setup.cfg",
+                      "paddlex/__init__.py", "paddlex/__main__.py", "paddlex/version.py",
+                      "paddlex/paddlex_cli.py", "paddlex/utils/install.py", "paddlex/utils/deps.py", "paddlex/utils/device.py",
+                      "paddlex/inference/utils/official_models.py", "paddlex/utils/download.py",
+                      "paddlex/utils/cache.py", "paddlex/utils/fonts.py",
+                  }
+                  or path.startswith(("paddlex/repo_manager/", "paddlex/repo_apis/", "paddlex/ops/"))
+                  or re.search(r"(?:^|/)requirements[^/]*[.]txt$", path)
+              )
+
+          profile = "cold"
+          if (gpu and paths and os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+                  and not any(map(needs_install, paths))):
+              profile = "paddle" if selected else "training"
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"PROFILE={profile}", file=output)
               if required_tests:
                   print("REQUIRED_TESTS=" + " ".join(sorted(required_tests)), file=output)
               print(f"OCR_CASES={cases}", file=output)
@@ -464,6 +487,7 @@ jobs:
           docker_image: ${{ env.PADDLEX_IMAGE }}
           TEST_RANGE: ${{ needs.plan.outputs.test_range }}
           OCR_CASES: ${{ needs.plan.outputs.ocr_cases }}
+          PDX_CI_PROFILE: ${{ needs.plan.outputs.profile }}
           # The CPU job already checked links. Keep the runner adapter's numeric interface.
           MD_NUM: "0"
           WITHOUT_MD_NUM: "1"
@@ -490,6 +514,8 @@ jobs:
           suites=("$OCR_CASES")
           if [[ "$OCR_CASES" == verify ]]; then suites+=(""); fi
           for OCR_CASES in "${suites[@]}"; do
+            profile="$PDX_CI_PROFILE"
+            if [[ -n "$OCR_CASES" && "$profile" == training ]]; then profile=paddle; fi
             # Expand the inner script only in the isolated container.
             # shellcheck disable=SC2016
             python3 -I -S "$reporter" run --rm \
@@ -498,9 +524,8 @@ jobs:
               --shm-size=128g \
               --net=host \
               -v "$(pwd)/PaddleX:/workspace" \
-              --mount "type=volume,source=paddlex_gpu_ci_pip_py${PY_VERSION},target=/root/.cache/pip" \
-              --mount "type=volume,source=paddlex_gpu_ci_precommit_py${PY_VERSION},target=/root/.cache/pre-commit" \
               -w /workspace \
+              -e "PDX_CI_PROFILE=${profile}" \
               -e "PYTHONPATH=/workspace:" \
               -e "http_proxy=${HTTP_PROXY_VAL}" \
               -e "https_proxy=${HTTPS_PROXY_VAL}" \
@@ -544,14 +569,25 @@ jobs:
                 # Both GPU paths use the same reviewed Paddle wheel.
                 git config --global --add safe.directory /workspace
                 export PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=true
+                export PADDLE_PDX_MODEL_SOURCE=bos
                 export DEVICE_ID=${cudaid2}
                 export MEM_SIZE=32
                 if [[ -n "$OCR_CASES" ]]; then
                   python -m pip uninstall -y paddlepaddle
                   python -m pip install "$PADDLE_INSTALL_VERSION" -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
                   python -m pip install -e ".[ocr]"
-                  PADDLE_PDX_MODEL_SOURCE=bos timeout 30m python -u tools/run_ocr_gpu_ci.py "$OCR_CASES"
+                  timeout 30m python -u tools/run_ocr_gpu_ci.py "$OCR_CASES"
                   exit 0
+                fi
+                # The trusted image validates its suite revisions, install inputs
+                # and native extension sources before opting into reuse.
+                if [[ "$PDX_CI_PROFILE" == training && -f /opt/pdx-ci/activate-suites.py ]] &&
+                    python -I /opt/pdx-ci/activate-suites.py; then
+                  export PDX_CI_BAKED_SUITES=1
+                  export PYTHONPATH="/opt/pdx-ci/ops:$PYTHONPATH"
+                fi
+                if [[ -f /ci-cache/manifest.json && -z "$TEST_RANGE" ]]; then
+                  python tools/gpu_ci_cache.py
                 fi
                 python tools/prepare_gpu_ci.py ci/ci_run.sh
                 bash -n ci/ci_run.sh
