@@ -118,7 +118,12 @@ class PipelineWrapper(Generic[PipelineT]):
         fut = self._loop.create_future()
         assert self._queue is not None
         self._queue.put((func, args, kwargs, fut))
-        return await fut
+        try:
+            return await fut
+        finally:
+            # An exception's traceback retains this frame. Dropping the future
+            # breaks the future -> exception -> frame reference cycle.
+            del fut
 
     async def close(self):
         if not self._closed:
@@ -142,6 +147,12 @@ class PipelineWrapper(Generic[PipelineT]):
                 self._loop.call_soon_threadsafe(fut.set_exception, e)
             finally:
                 self._queue.task_done()
+                # The worker thread is long-lived and blocks in
+                # `self._queue.get()` above between requests. Its frame
+                # locals would otherwise keep the last request's input
+                # (`args`, `item`) and output or exception (`result`, `fut`)
+                # alive until the next request replaces them.
+                item = func = args = kwargs = fut = result = None
 
 
 @class_requires_deps("aiohttp")
