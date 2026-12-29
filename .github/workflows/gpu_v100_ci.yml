@@ -273,7 +273,7 @@ jobs:
                       "paddlex/paddlex_cli.py", "paddlex/utils/install.py", "paddlex/utils/deps.py", "paddlex/utils/device.py",
                       "paddlex/inference/utils/official_models.py", "paddlex/utils/download.py",
                       "paddlex/utils/cache.py", "paddlex/utils/fonts.py",
-                      "paddlex/utils/env.py", "paddlex/utils/import_guard.py",
+                      "paddlex/utils/env.py", "paddlex/utils/flags.py", "paddlex/utils/import_guard.py",
                   }
                   # A changed weights URL can retain its old cache filename.
                   or path.startswith(("paddlex/repo_manager/", "paddlex/repo_apis/", "paddlex/ops/", "paddlex/configs/modules/"))
@@ -509,7 +509,7 @@ jobs:
           # reporter blob too, and never import Python from the PR checkout.
           reporter="$RUNNER_TEMP/report_gpu_ci.py"
           git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
-          echo "2ae567dc6116e7bf5adc3c66e7136cc4fcbab3ff542ac37d68dc0ed455764ef9  $reporter" | sha256sum --check -
+          echo "a6c426438ccc9585562b63db2749dbfe4307031ac7b87e902e680842140963e9  $reporter" | sha256sum --check -
 
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.

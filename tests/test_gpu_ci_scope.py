@@ -213,6 +213,7 @@ def test_manual_regression(tmp_path):
         (["paddlex/ops/voxelize/voxelize.cc"], "cold"),
         (["paddlex/utils/download.py"], "cold"),
         (["paddlex/utils/env.py"], "cold"),
+        (["paddlex/utils/flags.py"], "cold"),
         (["paddlex/utils/import_guard.py"], "cold"),
         (["paddlex/configs/modules/ts_forecast/DLinear.yaml"], "cold"),
         ([MODEL, "deploy/requirements-gpu.txt"], "cold"),
