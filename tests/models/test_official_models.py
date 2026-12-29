@@ -41,6 +41,71 @@ def test_retired_source_uses_default_order(monkeypatch, skip_check):
 
 
 @pytest.mark.parametrize(
+    "endpoint, status_code, expected",
+    [
+        ("https://huggingface.co", 200, True),
+        ("https://huggingface.co/", 404, False),
+        ("https://huggingface.co", 403, False),
+        ("https://huggingface.co", 503, False),
+        ("https://hub.example.com/hf", 200, True),
+        ("https://hub.example.com/hf", 308, True),
+        ("https://hub.example.com/hf", 401, True),
+        ("https://hub.example.com/hf", 403, True),
+        ("https://hub.example.com/hf", 404, True),
+        ("https://hub.example.com/hf", 405, True),
+        ("https://hub.example.com/hf", 407, False),
+        ("https://hub.example.com/hf", 500, False),
+        ("https://hub.example.com/hf", 502, False),
+        ("https://hub.example.com/hf", 503, False),
+    ],
+)
+def test_huggingface_hoster_healthcheck_statuses(
+    monkeypatch, endpoint, status_code, expected
+):
+    monkeypatch.setattr(
+        official_models._HuggingFaceModelHoster, "healthcheck_url", endpoint
+    )
+    response = Mock(ok=status_code < 400, status_code=status_code)
+    monkeypatch.setattr(official_models.requests, "head", Mock(return_value=response))
+
+    assert official_models._HuggingFaceModelHoster.is_available() is expected
+
+
+def test_huggingface_custom_endpoint_unreachable_returns_false(monkeypatch):
+    monkeypatch.setattr(
+        official_models._HuggingFaceModelHoster,
+        "healthcheck_url",
+        "https://hub.example.com/hf",
+    )
+    monkeypatch.setattr(
+        official_models.requests,
+        "head",
+        Mock(side_effect=ConnectionError("timed out")),
+    )
+
+    assert official_models._HuggingFaceModelHoster.is_available() is False
+
+
+def test_custom_subpath_hf_endpoint_stays_primary_hoster_on_404(monkeypatch):
+    custom_endpoint = "https://hub.example.com/hf"
+    monkeypatch.setattr(official_models, "MODEL_SOURCE", "huggingface")
+    monkeypatch.setattr(official_models, "DISABLE_MODEL_SOURCE_CHECK", False)
+    monkeypatch.setattr(
+        official_models._HuggingFaceModelHoster, "healthcheck_url", custom_endpoint
+    )
+
+    def fake_head(url, timeout):
+        if url == custom_endpoint:
+            return Mock(ok=False, status_code=404)
+        return Mock(ok=True, status_code=200)
+
+    monkeypatch.setattr(official_models.requests, "head", fake_head)
+
+    hosters = official_models._ModelManager()._get_hosters()
+    assert [host.alias for host in hosters] == ["huggingface", "modelscope", "bos"]
+
+
+@pytest.mark.parametrize(
     "source, expected",
     [
         ("huggingface", ["huggingface", "modelscope", "bos"]),

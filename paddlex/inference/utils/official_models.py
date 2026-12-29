@@ -735,6 +735,10 @@ class _BaseModelHoster(ABC):
         raise NotImplementedError
 
     @classmethod
+    def _is_healthcheck_response_ok(cls, response):
+        return bool(response.ok)
+
+    @classmethod
     def is_available(cls):
         if cls.healthcheck_url is None:
             return True
@@ -742,7 +746,12 @@ class _BaseModelHoster(ABC):
             response = requests.head(
                 cls.healthcheck_url, timeout=cls._healthcheck_timeout
             )
-            return response.ok == True
+            if cls._is_healthcheck_response_ok(response):
+                return True
+            logging.debug(
+                f"The model hosting platform({cls.__name__}) returned status {response.status_code}!"
+            )
+            return False
         except Exception:
             logging.debug(f"The model hosting platform({cls.__name__}) is unreachable!")
             return False
@@ -786,6 +795,20 @@ class _HuggingFaceModelHoster(_BaseModelHoster):
     model_list = OCR_MODELS
     alias = "huggingface"
     healthcheck_url = HUGGING_FACE_ENDPOINT
+    _default_endpoint = "https://huggingface.co"
+    _custom_endpoint_reachable_statuses = (401, 403, 404, 405)
+
+    @classmethod
+    def _is_healthcheck_response_ok(cls, response):
+        if response.ok:
+            return True
+        is_custom_endpoint = (
+            cls.healthcheck_url.rstrip("/").lower() != cls._default_endpoint
+        )
+        return (
+            is_custom_endpoint
+            and response.status_code in cls._custom_endpoint_reachable_statuses
+        )
 
     def _download(self, model_name, save_dir):
         def _clone(local_dir):
