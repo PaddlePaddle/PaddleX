@@ -1,4 +1,4 @@
-# Copyright (c) 2025 PaddlePaddle Authors. All Rights Reserved.
+# Copyright (c) 2026 PaddlePaddle Authors. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,288 +12,216 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import importlib.util
-import os
+import io
 import sys
-import tempfile
-import types
-import unittest
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+import pytest
 
-
-def _make_pkg(name):
-    pkg = types.ModuleType(name)
-    pkg.__path__ = []
-    return pkg
+from paddlex import paddlex_cli
+from paddlex.utils import interactive_get_pipeline as interactive_mod
 
 
-def _load_interactive_module(get_pipeline_path_fn, logger):
-    paddlex_pkg = _make_pkg("paddlex")
-    inference_pkg = _make_pkg("paddlex.inference")
-    inference_utils_pkg = _make_pkg("paddlex.inference.utils")
-    get_pipeline_path_mod = types.ModuleType(
-        "paddlex.inference.utils.get_pipeline_path"
+@pytest.fixture
+def pipeline_env(tmp_path, monkeypatch):
+    src_config = tmp_path / "src" / "OCR.yaml"
+    src_config.parent.mkdir(parents=True, exist_ok=True)
+    src_config.write_text("pipeline_name: OCR\n", encoding="utf-8")
+    logger = Mock()
+    monkeypatch.setattr(
+        interactive_mod, "get_pipeline_path", lambda pipeline: src_config
     )
-    get_pipeline_path_mod.get_pipeline_path = get_pipeline_path_fn
-    utils_pkg = _make_pkg("paddlex.utils")
-    utils_pkg.logging = logger
-
-    stubs = {
-        "paddlex": paddlex_pkg,
-        "paddlex.inference": inference_pkg,
-        "paddlex.inference.utils": inference_utils_pkg,
-        "paddlex.inference.utils.get_pipeline_path": get_pipeline_path_mod,
-        "paddlex.utils": utils_pkg,
-    }
-    module_path = REPO_ROOT / "paddlex" / "utils" / "interactive_get_pipeline.py"
-    with patch.dict(sys.modules, stubs):
-        spec = importlib.util.spec_from_file_location(
-            "paddlex.utils.interactive_get_pipeline", module_path
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
+    monkeypatch.setattr(interactive_mod, "logging", logger)
+    return tmp_path, logger
 
 
-def _load_cli_module(interactive_mock):
-    paddlex_pkg = _make_pkg("paddlex")
-    paddlex_pkg.create_pipeline = MagicMock()
-
-    constants_mod = types.ModuleType("paddlex.constants")
-    constants_mod.MODEL_FILE_PREFIX = "inference"
-
-    inference_pkg = _make_pkg("paddlex.inference")
-    models_pkg = _make_pkg("paddlex.inference.models")
-    models_utils_pkg = _make_pkg("paddlex.inference.models.utils")
-    model_paths_mod = types.ModuleType("paddlex.inference.models.utils.model_paths")
-    model_paths_mod.get_model_paths = MagicMock()
-
-    pipelines_mod = types.ModuleType("paddlex.inference.pipelines")
-    pipelines_mod.load_pipeline_config = MagicMock()
-
-    repo_manager_mod = types.ModuleType("paddlex.repo_manager")
-    repo_manager_mod.get_all_supported_repo_names = MagicMock(return_value=[])
-    repo_manager_mod.setup = MagicMock()
-
-    utils_pkg = _make_pkg("paddlex.utils")
-    utils_pkg.logging = MagicMock()
-
-    deps_mod = types.ModuleType("paddlex.utils.deps")
-    for attr in (
-        "get_dep_version",
-        "get_genai_dep_specs",
-        "get_genai_fastdeploy_spec",
-        "get_paddle2onnx_dep_specs",
-        "get_serving_dep_specs",
-        "is_dep_available",
-        "is_paddle2onnx_plugin_available",
-    ):
-        setattr(deps_mod, attr, MagicMock())
-
-    env_mod = types.ModuleType("paddlex.utils.env")
-    for attr in (
-        "get_gpu_compute_capability",
-        "get_paddle_cuda_version",
-        "is_cuda_available",
-    ):
-        setattr(env_mod, attr, MagicMock())
-
-    install_mod = types.ModuleType("paddlex.utils.install")
-    install_mod.install_packages = MagicMock()
-    install_mod.uninstall_packages = MagicMock()
-
-    interactive_mod = types.ModuleType("paddlex.utils.interactive_get_pipeline")
-    interactive_mod.interactive_get_pipeline = interactive_mock
-
-    pipeline_args_mod = types.ModuleType("paddlex.utils.pipeline_arguments")
-    pipeline_args_mod.PIPELINE_ARGUMENTS = {}
-
-    stubs = {
-        "paddlex": paddlex_pkg,
-        "paddlex.constants": constants_mod,
-        "paddlex.inference": inference_pkg,
-        "paddlex.inference.models": models_pkg,
-        "paddlex.inference.models.utils": models_utils_pkg,
-        "paddlex.inference.models.utils.model_paths": model_paths_mod,
-        "paddlex.inference.pipelines": pipelines_mod,
-        "paddlex.repo_manager": repo_manager_mod,
-        "paddlex.utils": utils_pkg,
-        "paddlex.utils.deps": deps_mod,
-        "paddlex.utils.env": env_mod,
-        "paddlex.utils.install": install_mod,
-        "paddlex.utils.interactive_get_pipeline": interactive_mod,
-        "paddlex.utils.pipeline_arguments": pipeline_args_mod,
-    }
-    module_path = REPO_ROOT / "paddlex" / "paddlex_cli.py"
-    with patch.dict(sys.modules, stubs):
-        spec = importlib.util.spec_from_file_location(
-            "paddlex.paddlex_cli", module_path
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
+def _configure_unavailable_stdin(monkeypatch, mode):
+    if mode == "eof":
+        monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    elif mode == "lost_stdin":
+        monkeypatch.setattr(sys, "stdin", None)
+    elif mode == "closed_stdin":
+        closed = io.StringIO("")
+        closed.close()
+        monkeypatch.setattr(sys, "stdin", closed)
+    elif mode == "os_error":
+        monkeypatch.setattr("builtins.input", Mock(side_effect=OSError("bad fd")))
+    else:
+        raise ValueError(f"Unknown mode: {mode}")
 
 
-class TestInteractiveGetPipeline(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
-        self.src_config = self.root / "src" / "OCR.yaml"
-        self.src_config.parent.mkdir(parents=True, exist_ok=True)
-        self.src_config.write_text("pipeline_name: OCR\n", encoding="utf-8")
-        self.logger = MagicMock()
-        self.mod = _load_interactive_module(
-            lambda pipeline: self.src_config, self.logger
-        )
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
-
-    def test_save_to_directory_path(self):
-        out_dir = self.root / "out"
-        self.mod.interactive_get_pipeline("OCR", str(out_dir))
-        saved = out_dir / "OCR.yaml"
-        self.assertTrue(saved.exists())
-        self.assertEqual(saved.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_save_to_explicit_yaml_file_path(self):
-        out_file = self.root / "nested" / "custom.yaml"
-        self.mod.interactive_get_pipeline("OCR", str(out_file))
-        self.assertTrue(out_file.exists())
-        self.assertEqual(out_file.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_existing_file_overwrite_true_skips_prompt(self):
-        out_file = self.root / "OCR.yaml"
-        out_file.write_text("old: true\n", encoding="utf-8")
-        with patch("builtins.input", side_effect=AssertionError("input not expected")):
-            self.mod.interactive_get_pipeline("OCR", str(out_file), overwrite=True)
-        self.assertEqual(out_file.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_existing_file_interactive_accepts_y_and_yes(self):
-        for response in ("y", "Y", "yes", " YES "):
-            with self.subTest(response=response):
-                out_file = self.root / "OCR.yaml"
-                out_file.write_text("old: true\n", encoding="utf-8")
-                with patch("builtins.input", return_value=response):
-                    self.mod.interactive_get_pipeline("OCR", str(out_file))
-                self.assertEqual(
-                    out_file.read_text(encoding="utf-8"), "pipeline_name: OCR\n"
-                )
-
-    def test_existing_file_interactive_rejects_n_and_empty(self):
-        for response in ("n", "no", ""):
-            with self.subTest(response=response):
-                out_file = self.root / "OCR.yaml"
-                out_file.write_text("old: true\n", encoding="utf-8")
-                with patch("builtins.input", return_value=response):
-                    self.mod.interactive_get_pipeline("OCR", str(out_file))
-                self.assertEqual(out_file.read_text(encoding="utf-8"), "old: true\n")
-
-    def test_existing_file_eof_skips_without_crashing(self):
-        out_file = self.root / "OCR.yaml"
-        out_file.write_text("old: true\n", encoding="utf-8")
-        with patch("builtins.input", side_effect=EOFError):
-            self.mod.interactive_get_pipeline("OCR", str(out_file))
-        self.assertEqual(out_file.read_text(encoding="utf-8"), "old: true\n")
-        self.logger.warning.assert_called()
-        warning_msg = self.logger.warning.call_args[0][0]
-        self.assertIn("-y", warning_msg)
-        self.assertIn("--yes", warning_msg)
-
-    def test_save_path_none_overwrite_true_uses_cwd_without_prompt(self):
-        work_dir = self.root / "work"
-        work_dir.mkdir()
-        existing = work_dir / "OCR.yaml"
-        existing.write_text("old: true\n", encoding="utf-8")
-        old_cwd = os.getcwd()
-        try:
-            os.chdir(work_dir)
-            with patch(
-                "builtins.input", side_effect=AssertionError("input not expected")
-            ):
-                self.mod.interactive_get_pipeline("OCR", None, overwrite=True)
-        finally:
-            os.chdir(old_cwd)
-        self.assertEqual(existing.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_save_path_none_interactive_uses_user_input(self):
-        custom_dir = self.root / "custom_dir"
-        with patch("builtins.input", return_value=str(custom_dir)):
-            self.mod.interactive_get_pipeline("OCR", None)
-        saved = custom_dir / "OCR.yaml"
-        self.assertTrue(saved.exists())
-        self.assertEqual(saved.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_save_path_none_eof_falls_back_to_cwd(self):
-        work_dir = self.root / "work_eof"
-        work_dir.mkdir()
-        old_cwd = os.getcwd()
-        try:
-            os.chdir(work_dir)
-            with patch("builtins.input", side_effect=EOFError):
-                self.mod.interactive_get_pipeline("OCR", None)
-        finally:
-            os.chdir(old_cwd)
-        saved = work_dir / "OCR.yaml"
-        self.assertTrue(saved.exists())
-        self.assertEqual(saved.read_text(encoding="utf-8"), "pipeline_name: OCR\n")
-
-    def test_save_path_none_eof_does_not_overwrite_existing_file(self):
-        work_dir = self.root / "work_eof_existing"
-        work_dir.mkdir()
-        existing = work_dir / "OCR.yaml"
-        existing.write_text("old: true\n", encoding="utf-8")
-        old_cwd = os.getcwd()
-        try:
-            os.chdir(work_dir)
-            with patch("builtins.input", side_effect=EOFError):
-                self.mod.interactive_get_pipeline("OCR", None)
-        finally:
-            os.chdir(old_cwd)
-        self.assertEqual(existing.read_text(encoding="utf-8"), "old: true\n")
-
-    def test_cli_passes_overwrite_flag(self):
-        cases = [
-            (
-                ["paddlex", "--get_pipeline_config", "OCR", "--save_path", "/tmp/out"],
-                False,
-            ),
-            (
-                [
-                    "paddlex",
-                    "--get_pipeline_config",
-                    "OCR",
-                    "--save_path",
-                    "/tmp/out",
-                    "-y",
-                ],
-                True,
-            ),
-            (
-                [
-                    "paddlex",
-                    "--get_pipeline_config",
-                    "OCR",
-                    "--save_path",
-                    "/tmp/out",
-                    "--yes",
-                ],
-                True,
-            ),
-        ]
-        for argv, expected_overwrite in cases:
-            with self.subTest(argv=argv):
-                interactive_mock = MagicMock()
-                cli = _load_cli_module(interactive_mock)
-                with patch.object(sys, "argv", argv):
-                    cli.main()
-                interactive_mock.assert_called_once_with(
-                    "OCR", "/tmp/out", overwrite=expected_overwrite
-                )
+def test_save_to_directory_path(pipeline_env):
+    tmp_path, _ = pipeline_env
+    out_dir = tmp_path / "out"
+    interactive_mod.interactive_get_pipeline("OCR", str(out_dir))
+    saved = out_dir / "OCR.yaml"
+    assert saved.exists()
+    assert saved.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_save_to_explicit_yaml_file_path(pipeline_env):
+    tmp_path, _ = pipeline_env
+    out_file = tmp_path / "nested" / "custom.yaml"
+    interactive_mod.interactive_get_pipeline("OCR", str(out_file))
+    assert out_file.exists()
+    assert out_file.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+def test_existing_file_overwrite_true_skips_prompt(pipeline_env, monkeypatch):
+    tmp_path, _ = pipeline_env
+    out_file = tmp_path / "OCR.yaml"
+    out_file.write_text("old: true\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "builtins.input", Mock(side_effect=AssertionError("input not expected"))
+    )
+    interactive_mod.interactive_get_pipeline("OCR", str(out_file), overwrite=True)
+    assert out_file.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+@pytest.mark.parametrize("response", ["y", "Y", "yes", " YES "])
+def test_existing_file_interactive_accepts_y_and_yes(
+    pipeline_env, monkeypatch, response
+):
+    tmp_path, _ = pipeline_env
+    out_file = tmp_path / "OCR.yaml"
+    out_file.write_text("old: true\n", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda: response)
+    interactive_mod.interactive_get_pipeline("OCR", str(out_file))
+    assert out_file.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+@pytest.mark.parametrize("response", ["n", "no", "", "   "])
+def test_existing_file_interactive_rejects_n_and_empty(
+    pipeline_env, monkeypatch, response
+):
+    tmp_path, _ = pipeline_env
+    out_file = tmp_path / "OCR.yaml"
+    out_file.write_text("old: true\n", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda: response)
+    interactive_mod.interactive_get_pipeline("OCR", str(out_file))
+    assert out_file.read_text(encoding="utf-8") == "old: true\n"
+
+
+@pytest.mark.parametrize("mode", ["eof", "lost_stdin", "closed_stdin", "os_error"])
+def test_existing_file_unavailable_stdin_skips_without_crashing(
+    pipeline_env, monkeypatch, mode
+):
+    tmp_path, logger = pipeline_env
+    out_file = tmp_path / "OCR.yaml"
+    out_file.write_text("old: true\n", encoding="utf-8")
+    _configure_unavailable_stdin(monkeypatch, mode)
+    interactive_mod.interactive_get_pipeline("OCR", str(out_file))
+    assert out_file.read_text(encoding="utf-8") == "old: true\n"
+    logger.warning.assert_called()
+    warning_msg = logger.warning.call_args.args[0]
+    assert "-y" in warning_msg
+    assert "--yes" in warning_msg
+
+
+def test_save_path_none_overwrite_true_uses_cwd_without_prompt(
+    pipeline_env, monkeypatch
+):
+    tmp_path, _ = pipeline_env
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    existing = work_dir / "OCR.yaml"
+    existing.write_text("old: true\n", encoding="utf-8")
+    monkeypatch.chdir(work_dir)
+    monkeypatch.setattr(
+        "builtins.input", Mock(side_effect=AssertionError("input not expected"))
+    )
+    interactive_mod.interactive_get_pipeline("OCR", None, overwrite=True)
+    assert existing.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+def test_save_path_none_interactive_strips_user_input(pipeline_env, monkeypatch):
+    tmp_path, _ = pipeline_env
+    custom_dir = tmp_path / "custom_dir"
+    monkeypatch.setattr("builtins.input", lambda: f"  {custom_dir}  ")
+    interactive_mod.interactive_get_pipeline("OCR", None)
+    saved = custom_dir / "OCR.yaml"
+    assert saved.exists()
+    assert saved.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+def test_save_path_none_whitespace_input_falls_back_to_cwd(pipeline_env, monkeypatch):
+    tmp_path, _ = pipeline_env
+    work_dir = tmp_path / "work_blank"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    monkeypatch.setattr("builtins.input", lambda: "   ")
+    interactive_mod.interactive_get_pipeline("OCR", None)
+    saved = work_dir / "OCR.yaml"
+    assert saved.exists()
+    assert saved.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+@pytest.mark.parametrize("mode", ["eof", "lost_stdin", "closed_stdin", "os_error"])
+def test_save_path_none_unavailable_stdin_falls_back_to_cwd(
+    pipeline_env, monkeypatch, mode
+):
+    tmp_path, _ = pipeline_env
+    work_dir = tmp_path / f"work_{mode}"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    _configure_unavailable_stdin(monkeypatch, mode)
+    interactive_mod.interactive_get_pipeline("OCR", None)
+    saved = work_dir / "OCR.yaml"
+    assert saved.exists()
+    assert saved.read_text(encoding="utf-8") == "pipeline_name: OCR\n"
+
+
+@pytest.mark.parametrize("mode", ["eof", "lost_stdin", "closed_stdin", "os_error"])
+def test_save_path_none_unavailable_stdin_does_not_overwrite_existing_file(
+    pipeline_env, monkeypatch, mode
+):
+    tmp_path, logger = pipeline_env
+    work_dir = tmp_path / f"work_existing_{mode}"
+    work_dir.mkdir()
+    existing = work_dir / "OCR.yaml"
+    existing.write_text("old: true\n", encoding="utf-8")
+    monkeypatch.chdir(work_dir)
+    _configure_unavailable_stdin(monkeypatch, mode)
+    interactive_mod.interactive_get_pipeline("OCR", None)
+    assert existing.read_text(encoding="utf-8") == "old: true\n"
+    logger.warning.assert_called()
+
+
+@pytest.mark.parametrize(
+    "extra_args,expected_overwrite",
+    [([], False), (["-y"], True), (["--yes"], True)],
+)
+def test_cli_passes_overwrite_flag(monkeypatch, extra_args, expected_overwrite):
+    argv = [
+        "paddlex",
+        "--get_pipeline_config",
+        "OCR",
+        "--save_path",
+        "/tmp/out",
+        *extra_args,
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    interactive_mock = Mock()
+    monkeypatch.setattr(paddlex_cli, "interactive_get_pipeline", interactive_mock)
+    paddlex_cli.main()
+    interactive_mock.assert_called_once_with(
+        "OCR", "/tmp/out", overwrite=expected_overwrite
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args,expected_update_repos",
+    [([], False), (["-y"], True), (["--yes"], True)],
+)
+def test_cli_passes_yes_to_install_update_repos(
+    monkeypatch, extra_args, expected_update_repos
+):
+    argv = ["paddlex", "--install", "PaddleOCR", *extra_args]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(
+        paddlex_cli, "get_all_supported_repo_names", lambda: ["PaddleOCR"]
+    )
+    setup_mock = Mock()
+    monkeypatch.setattr(paddlex_cli, "setup", setup_mock)
+    paddlex_cli.main()
+    assert setup_mock.call_args.kwargs["update_repos"] is expected_update_repos

@@ -65,6 +65,18 @@ def args_cfg():
     parser = argparse.ArgumentParser(
         "Command-line interface for PaddleX. Use the options below to install plugins, run pipeline predictions, or start the serving application."
     )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        dest="yes",
+        action="store_true",
+        help=(
+            "Automatically confirm prompts: update repositories during --install, "
+            "or skip interactive prompts during --get_pipeline_config (defaulting "
+            "to the current directory when --save_path is omitted and "
+            "automatically overwriting existing config files)."
+        ),
+    )
 
     install_group = parser.add_argument_group("Install PaddleX Options")
     pipeline_group = parser.add_argument_group("Pipeline Predict Options")
@@ -89,13 +101,6 @@ def args_cfg():
         choices=["github.com", "gitee.com"],
         default="github.com",
         help="Platform to use for installation (default: github.com).",
-    )
-    install_group.add_argument(
-        "-y",
-        "--yes",
-        dest="update_repos",
-        action="store_true",
-        help="Automatically confirm prompts and update repositories.",
     )
     install_group.add_argument(
         "--use_local_repos",
@@ -467,7 +472,7 @@ def install(args):
         repo_names=repo_names,
         no_deps=args.no_deps,
         platform=args.platform,
-        update_repos=args.update_repos,
+        update_repos=args.yes,
         use_local_repos=args.use_local_repos,
         deps_to_replace=args.deps_to_replace,
     )
@@ -639,7 +644,7 @@ def main():
             interactive_get_pipeline(
                 args.get_pipeline_config,
                 args.save_path,
-                overwrite=args.update_repos,
+                overwrite=args.yes,
             )
         else:
             pipeline_args_dict = {}
