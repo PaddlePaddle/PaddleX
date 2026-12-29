@@ -25,7 +25,10 @@ from collections import Counter, deque
 from pathlib import Path
 
 
+WORKER_PREFIXES = ("DDP|", "GPU0|", "GPU1|")
+MODEL_PHASES = ("train", "evaluate", "predict", "export")
 COVERAGE_ERRORS = {
+    "ERROR: incomplete distributed training barrier": "distributed phases",
     "ERROR: GPU selection mismatch": "selection",
     "ERROR: no training ran": "training",
     "ERROR: no official predictions ran": "predictions",
@@ -60,7 +63,11 @@ def records(raw):
         prefix = None
         for part in iter(lambda: stream.readline(65536), ""):
             if prefix is None:
-                prefix = part[:5] if part.startswith(("GPU0|", "GPU1|")) else ""
+                prefix = (
+                    part[: part.index("|") + 1]
+                    if part.startswith(WORKER_PREFIXES)
+                    else ""
+                )
                 part = part[len(prefix) :]
             for segment in part.rstrip("\n").split("\r"):
                 if segment:
@@ -109,13 +116,16 @@ class Progress:
     def __init__(self, label, *, ocr=False):
         self.label = label
         self.ocr = ocr or label == "OCR"
-        self.prefix = f"[{label}] " if label.startswith("GPU") else ""
+        self.prefix = f"[{label}] " if label + "|" in WORKER_PREFIXES else ""
+        self.idle = False
         self.start = self.since = time.monotonic()
         self.end = self.first_case = self.download = None
         self.downloads = 0
         self.download_time = 0.0
         self.case = ("Setup", label)
         self.phase = "install"
+        self.phase_start = None
+        self.phase_times = Counter()
         self.counts = Counter()
         self.durations = Counter()
         self.tail = deque(maxlen=80)
@@ -141,10 +151,21 @@ class Progress:
         self.failures = 0
         self.first_error = ""
 
+    def stop_phase(self):
+        # Measure actual model commands, including failed attempts. Sleep
+        # between retries and the artifact checks stay in the case total.
+        if self.phase_start is not None:
+            self.phase_times[self.phase] += (
+                self.end or time.monotonic()
+            ) - self.phase_start
+            self.phase_start = None
+
     def feed(self, line):
         if not line.strip():
             return
         self.tail.append(line[:800])
+        if line == "GPU worker idle":
+            self.idle = True
         event = command(line)
         target = self.ocr and re.fullmatch(r"Running ([\w.-]+)", line)
         if target:
@@ -164,6 +185,13 @@ class Progress:
             self.download_time += time.monotonic() - self.download[1]
             self.download = None
         if event:
+            self.stop_phase()
+            if event[0] == "Model":
+                if event[2] in MODEL_PHASES:
+                    self.phase_start = time.monotonic()
+                if self.label == "DDP":
+                    # The worker will finish the rest of this model later.
+                    event = ("DDP stages", event[1], event[2])
             self.download = None
             if self.first_case is None:
                 self.first_case = time.monotonic()
@@ -187,6 +215,7 @@ class Progress:
         elif self.case[0] != "Setup":
             result = re.fullmatch(r"\++ last_status=(\d+)", line)
             if result:
+                self.stop_phase()
                 self.complete = int(result[1]) == 0
                 if not self.complete:
                     self.failures += 1
@@ -200,6 +229,11 @@ class Progress:
             self.first_error = line[:500]
 
     def finish(self, status, summary):
+        if self.idle and status == 0 and self.first_case is None:
+            print(self.prefix + "Idle", flush=True)
+            print(f"### {self.label} · exit 0 · idle\n", file=summary)
+            return
+        self.stop_phase()
         error = self.first_error
         failed = " / ".join((*self.case, self.phase))
         self.finish_case("FAIL" if status else "PASS" if self.complete else "UNKNOWN")
@@ -208,6 +242,14 @@ class Progress:
             f"### {self.label} · {result} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
             file=summary,
         )
+        if self.phase_times:
+            timings = "Model commands · " + " · ".join(
+                f"{mode} {self.phase_times[mode]:.1f}s"
+                for mode in MODEL_PHASES
+                if mode in self.phase_times
+            )
+            print(self.prefix + timings, flush=True)
+            print(timings + "\n", file=summary)
         if self.downloads:
             print(
                 f"Case times include {self.download_time:.1f}s for {self.downloads} "
@@ -278,10 +320,11 @@ class ContainerReport:
         return self.gpus[key]
 
     def feed(self, line):
-        if line.startswith(("GPU0|", "GPU1|")):
-            self.worker(line[:4]).feed(line[5:])
+        if line.startswith(WORKER_PREFIXES):
+            key, _, payload = line.partition("|")
+            self.worker(key).feed(payload)
             return
-        end = re.fullmatch(r"(GPU[01]) exit ([0-9]{1,3})", line)
+        end = re.fullmatch(r"(DDP|GPU[01]) exit ([0-9]{1,3})", line)
         if end:
             self.exits[end[1]] = int(end[2])
             self.worker(end[1]).end = time.monotonic()
@@ -290,12 +333,13 @@ class ContainerReport:
         if line in (
             "GPU selection unavailable in PaddleTest. Keeping the original scope.",
             "GPU scope: distributed training regression",
+            "GPU scope: representative DDP then two single-GPU workers",
             "GPU scope: two single-GPU workers",
         ):
             print(line, flush=True)
         if not self.gpus and self.setup.label == "PaddleTest":
             selected = re.fullmatch(
-                r"GPU (modules|pipelines): ([A-Za-z0-9_,-]{1,400})", line
+                r"GPU (modules|pipelines|DDP models): ([A-Za-z0-9_.,-]{1,400})", line
             )
             if selected and selected[1] not in self.selection:
                 self.selection[selected[1]] = selected[2]
@@ -333,7 +377,7 @@ class ContainerReport:
             print(timings + "\n", file=summary)
         if not self.gpus:
             return
-        missing = {"GPU0", "GPU1"} - self.exits.keys()
+        missing = ({"GPU0", "GPU1"} | self.gpus.keys()) - self.exits.keys()
         # A failed worker can stop its peer or fail before that peer starts.
         # Keep the container diagnostics for failures with no worker output.
         reported_failure = any(

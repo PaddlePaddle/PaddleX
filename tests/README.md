@@ -31,7 +31,7 @@ first parent and consider both paths of a rename.
 | Shared inference or unrecognized low-risk code | Representative text recognition and time-series predictions, image classification, OCR and PP-StructureV3. Mapped consumers stay in the selection. |
 | Shared pipeline base, parallel scheduler or components | All active PaddleTest pipelines, with official predictions for mixed inference changes. |
 | Pipeline-only changes outside the map | Representative pipelines including PP-StructureV3. Unknown pipeline configurations keep the broader suite. |
-| Known training modules | Dataset checks and every available PR model phase for those modules, with the original device settings. |
+| Known training modules | Dataset checks and every available PR model phase for those modules, with distributed checks for the affected launchers. |
 | Package metadata (including `paddlex/version.py`) or selected training helpers | Representative text recognition and time-series training with evaluation, prediction, export and downstream pipelines. |
 | Package initialization, CLI and installation entry points, training infrastructure, launchers, mixed training and inference, or GPU execution logic | Broad regression. Manual and nightly dispatches retain full distributed coverage. |
 
@@ -47,6 +47,20 @@ PaddleTest, so include focused regression tests with new functionality.
 
 Each training model starts with the module's default epoch count. PaddleTest
 can still override that value for individual models, such as PP-YOLOE.
+
+For PRs requiring distributed training, the [GPU workers](../tools/parallel_gpu_ci.sh)
+reserve both devices for one representative per selected multi-GPU suite.
+Broad changes use PP-LCNet_x0_25, PicoDet-S, PP-LiteSeg-T and
+PP-OCRv4_mobile_det. Changes to a specific module, launcher or listed YAML
+select its own representative or model. PaddleSeg and PaddleOCR also run
+distributed evaluation for those models. PaddleTS stays on one device.
+
+Only after the distributed phases pass do two single-GPU workers claim
+whole modules and individual pipelines. They reuse the checked datasets
+and trained weights and run the remaining phases and artifact checks once.
+The step summary lists the distributed phases separately. Manual and nightly
+runs retain the original device matrix. Missing diffs or unavailable
+representatives also retain the original distributed execution.
 
 The [OCR runner](../tools/run_ocr_gpu_ci.py) checks all selected models
 before starting downstream pipelines. With two GPUs, it runs layout parsing

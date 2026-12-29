@@ -332,6 +332,20 @@ def test_missing_pipelines_does_not_blame_previous_model():
     assert "| Setup |" not in result
 
 
+def test_missing_ddp_phase_does_not_blame_completed_training():
+    result = replay(
+        [
+            MODEL + "train",
+            "+ last_status=0",
+            "ERROR: incomplete distributed training barrier",
+        ],
+        1,
+        "DDP",
+    )
+    assert "PASS DDP stages / model" in result
+    assert "FAIL Coverage / distributed phases" in result
+
+
 def test_missing_predictions_reports_coverage_instead_of_setup(capsys):
     error = "ERROR: no official predictions ran"
     result = replay([error], 1, "GPU0")
@@ -432,3 +446,76 @@ def test_selected_cases_are_bounded_and_in_summary(capsys):
             and "PP-StructureV3,table_recognition" in text
         )
         assert "injected" not in text and "x" * 500 not in text
+
+
+def test_ddp_barrier_and_model_phase_times(monkeypatch, capsys):
+    monkeypatch.setattr(REPORT["time"], "monotonic", lambda: now)
+    now = 0
+    report = REPORT["ContainerReport"]("PaddleTest")
+    scope = "GPU scope: representative DDP then two single-GPU workers"
+    for now, line in [
+        (0, scope),
+        (0, "GPU DDP models: ::error::injected"),
+        (0, "GPU DDP models: " + "x" * 500),
+        (0, "GPU DDP models: PP-OCRv4_mobile_det,PP-LiteSeg-T"),
+        (1, "+ pip uninstall paddlepaddle -y"),
+        (6, "+ eval pip install --no-deps -e '.[base]'"),
+        (8, "GPU setup: using preinstalled training suites"),
+        (8, "+ pip freeze"),
+        (10, "DDP|" + MODEL + "check_dataset"),
+        (11, "DDP|+ last_status=0"),
+        (12, "DDP|" + MODEL + "train"),
+        (14, "DDP|+ last_status=1"),
+        (24, "DDP|" + MODEL + "train"),
+        (27, "DDP|+ last_status=0"),
+        (28, "DDP|" + MODEL + "evaluate"),
+        (32, "DDP|+ last_status=0"),
+        (33, "DDP exit 0"),
+        (34, "GPU0|" + MODEL + "predict"),
+        (35, "GPU1|GPU worker idle"),
+        (36, "GPU1 exit 0"),
+        (37, "GPU0|+ last_status=0"),
+        (37, "GPU0|" + MODEL + "export"),
+        (43, "GPU0|+ last_status=0"),
+        (44, "GPU0|" + PIPELINE),
+        (48, "GPU0|+ last_status=0"),
+        (49, "GPU0 exit 0"),
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(0, summary)
+    output = capsys.readouterr().out
+    for text in (summary.getvalue(), output):
+        assert "PP-OCRv4_mobile_det,PP-LiteSeg-T" in text
+        assert "injected" not in text and "x" * 500 not in text
+        assert "First case after 10.0s" in text
+        assert "Paddle 5.0s · PaddleX 2.0s · Training suites preinstalled" in text
+        assert "Model commands · train 5.0s · evaluate 4.0s" in text
+        assert "Model commands · predict 3.0s · export 6.0s" in text
+        assert "PASS DDP stages / model" in text
+        assert text.count("PASS Model / model") == 1
+    assert "shared setup 10s" in summary.getvalue()
+    assert "### DDP · exit 0 · 23s" in summary.getvalue()
+    assert "Retries: 1" in summary.getvalue()
+    assert "### GPU1 · exit 0 · idle" in summary.getvalue()
+    assert scope in output and "::warning::" not in output
+
+
+def test_ddp_failure_before_workers(capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    raw = io.BytesIO(
+        b"installation noise\nDDP|" + MODEL.encode() + b"train\n"
+        b"DDP|progress\rRuntimeError: bad collective\nDDP|++ last_status=1\nDDP exit 1\n"
+    )
+    for line in REPORT["records"](raw):
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    assert "FAIL DDP stages / model" in summary.getvalue()
+    assert "Container failed" not in summary.getvalue()
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1
+    assert "DDP exited with 1 during DDP stages / model / train" in output
+    assert "RuntimeError: bad collective" in output
+    assert "GPU0" not in output and "GPU1" not in output
+    assert "installation noise" not in output and "::warning::" not in output
