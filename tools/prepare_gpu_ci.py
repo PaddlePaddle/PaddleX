@@ -45,6 +45,34 @@ def prepare_driver(script):
     return "".join(lines)
 
 
+def isolate_model_epochs(script):
+    """Keep PaddleTest's per-model overrides local to each loop iteration."""
+    # config.txt supplies one default per module. PP-YOLOE and SOLOv2 assign
+    # epochs_iters in run_models, so the next model would inherit that value.
+    header = "function run_models(){\n    config_files=$1\n"
+    loop = "    for config_path in $config_files;do\n"
+    fixed = (
+        header
+        + '    local module_epochs_iters="$epochs_iters"\n'
+        + loop
+        + '        local epochs_iters="$module_epochs_iters"\n'
+    )
+    option = "-o Train.epochs_iters=${epochs_iters}"
+    default = 'epochs_iters=$(func_parser_value "${lines[line_num]}")'
+    body, _, suite = script.partition(header)[2].partition("\n}")
+    if (
+        any(script.count(marker) != 1 for marker in (header, loop, option, default))
+        or option not in body
+        or default not in suite
+    ):
+        raise ValueError("Unexpected PaddleTest epoch setup")
+    if fixed in script and script.count("module_epochs_iters") == 2:
+        return script
+    if header + loop not in script or "module_epochs_iters" in script:
+        raise ValueError("Unexpected PaddleTest epoch setup in run_models")
+    return script.replace(header + loop, fixed)
+
+
 def configure_structure(ci):
     """Enable default PP-StructureV3 in every PaddleTest run."""
     # PaddleTest silently skips pipelines without an input.
@@ -485,6 +513,8 @@ def prepare(driver):
     script = prepare_driver(driver.read_text(encoding="utf-8"))
     # Manual dispatch keeps the original distributed regression path.
     scope = os.environ.get("TEST_RANGE", "")
+    if not scope:
+        script = isolate_model_epochs(script)
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
         paths = changed_paths(os.environ.get("CI_BASE_SHA"))
         selection = select_cases(paths, scope)

@@ -15,7 +15,10 @@
 
 """Run only the selected OCR regressions inside the isolated GPU job."""
 
+import asyncio
 import hashlib
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -166,10 +169,109 @@ def run_case(case, path):
     check_result(case, result)
 
 
+def split_pipelines(cases):
+    # Keep the two expensive document pipelines on different devices.
+    first = {"OCR", "doc_preprocessor", "PP-StructureV3"}
+    if "PP-StructureV3" not in cases:
+        # In verify mode PaddleTest runs PP-StructureV3 separately.
+        first.update(("seal_recognition", "formula_recognition"))
+    pipelines = [case for case in cases if case in PIPELINES]
+    return [c for c in pipelines if c in first], [
+        c for c in pipelines if c not in first
+    ]
+
+
+def worker_env(root, card):
+    # Each process sees one logical GPU and reuses only its worker's weights.
+    home = root / f"gpu{card}"
+    tmp = home / "tmp"
+    tmp.mkdir(parents=True)
+    return dict(
+        os.environ,
+        CUDA_VISIBLE_DEVICES=str(card),
+        DEVICE_ID=str(card),
+        HOME=str(home),
+        TMPDIR=str(tmp),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        PADDLE_HOME=str(home / ".paddle"),
+        PADDLE_PDX_CACHE_HOME=str(home / ".paddlex"),
+    )
+
+
+async def run_cases(card, cases, samples, env):
+    prefix = f"GPU{card}|"
+    for case in cases:
+        start = time.monotonic()
+        print(f"{prefix}Running {case}", flush=True)
+        path = samples[CASES[case][0]]
+        # Keep one process per case so device memory is released between cases.
+        argv = [sys.executable, __file__, "--case", case, str(path)]
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            env=env,
+            start_new_session=os.name == "posix",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            # Download progress can contain many carriage returns before a newline.
+            limit=8 * 1024 * 1024,
+        )
+        try:
+            async for line in proc.stdout:
+                print(prefix + line.decode(errors="replace").rstrip("\n"), flush=True)
+            status = await proc.wait()
+        except BaseException:
+            # A descendant can still hold stdout after the case process exits.
+            # Kill its entire session's process group before draining the pipe.
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                elif proc.returncode is None:
+                    proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.communicate()
+            raise
+        if status:
+            print(
+                f"GPU{card} exit {status if status > 0 else 128 - status}", flush=True
+            )
+            raise subprocess.CalledProcessError(status, argv)
+        print(f"{prefix}Passed {case} in {time.monotonic() - start:.1f}s", flush=True)
+
+
+async def run_parallel(root, cases):
+    # Download and verify each shared fixture once before either worker reads it.
+    names = dict.fromkeys(CASES[c][0] for c in cases)
+    samples = {name: sample(root, name) for name in names}
+    envs = [worker_env(root, card) for card in range(2)]
+    models = [case for case in cases if case in MODELS]
+    await run_cases(0, models, samples, envs[0])
+
+    async def worker(card, pipelines):
+        await run_cases(card, pipelines, samples, envs[card])
+        print(f"GPU{card} exit 0", flush=True)
+
+    workers = [
+        asyncio.create_task(worker(card, group))
+        for card, group in enumerate(split_pipelines(cases))
+    ]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        # gather propagates the first failure while its sibling keeps running.
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+
+
 def main(groups):
     cases = select_cases(groups)
     print("GPU cases:", ", ".join(cases), flush=True)
     with tempfile.TemporaryDirectory() as tmp:
+        if os.environ.get("DEVICE_ID") == "0,1":
+            asyncio.run(run_parallel(Path(tmp), cases))
+            return
         for case in cases:
             start = time.monotonic()
             print(f"Running {case}", flush=True)

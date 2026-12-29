@@ -154,6 +154,98 @@ exit "$STATUS"
     assert ("sample error" in summary.read_text()) == bool(status)
 
 
+def test_interleaved_ocr_workers(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    for line in [
+        "GPU0|Running UVDoc",
+        "GPU0|Passed UVDoc in 2.8s",
+        "GPU1|Running layout_parsing",
+        "GPU0|Running PP-StructureV3",
+        "GPU1|ValueError: empty layout",
+        "GPU0|Passed PP-StructureV3 in 85.0s",
+        "GPU0 exit 0",
+        "GPU1 exit 1",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, success = summary.getvalue().split("### GPU0")
+    assert "### OCR · exit 1" in failure
+    assert "FAIL OCR / layout_parsing" in failure and "empty layout" in failure
+    assert "PASS OCR / UVDoc" in success and "PASS OCR / PP-StructureV3" in success
+    assert "empty layout" not in success
+    output = capsys.readouterr().out
+    assert "[GPU0] Running OCR / PP-StructureV3" in output
+    assert "::error::GPU1 exited with 1 during OCR / layout_parsing" in output
+
+
+def test_ocr_worker_stopped_before_pipelines(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    report.feed("installation noise")
+    report.feed("GPU0|Running UVDoc")
+    report.feed("GPU0|RuntimeError: bad model")
+    report.feed("GPU0 exit 1")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    assert "FAIL OCR / UVDoc" in summary.getvalue()
+    assert "Container failed" not in summary.getvalue()
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1 and "bad model" in output
+    assert "::warning::" not in output and "installation noise" not in output
+    assert "GPU1" not in output
+    paddle_test = REPORT["ContainerReport"]("PaddleTest")
+    paddle_test.feed("GPU0|Running UVDoc")
+    assert paddle_test.gpus["GPU0"].first_case is None
+
+
+@pytest.mark.parametrize("peer_done", [False, True])
+def test_ocr_cancelled_worker_keeps_completed_cases(capsys, peer_done):
+    report = REPORT["ContainerReport"]("OCR")
+    for line in [
+        "installation noise",
+        "GPU0|Running PP-DocLayoutV3",
+        "GPU0|Passed PP-DocLayoutV3 in 5.0s",
+        "GPU0|Running PP-DocLayoutV4",
+        "GPU0|Passed PP-DocLayoutV4 in 6.0s",
+        "GPU1|Running layout_parsing",
+        "GPU0|Running PP-StructureV3",
+        "GPU0|Downloading weights",
+        "GPU1|ValueError: empty layout",
+    ]:
+        report.feed(line)
+    if peer_done:
+        report.feed("GPU0|Passed PP-StructureV3 in 85.0s")
+    report.feed("GPU1 exit 7")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, peer = summary.getvalue().split("### GPU0 · incomplete")
+    assert "FAIL OCR / layout_parsing" in failure and "empty layout" in failure
+    assert "Container failed" not in failure
+    assert "PASS OCR / PP-DocLayoutV3" in peer and "PASS OCR / PP-DocLayoutV4" in peer
+    if peer_done:
+        assert "PASS OCR / PP-StructureV3" in peer and "| OCR | 3 | 0 | 0 |" in peer
+    else:
+        assert "UNKNOWN OCR / PP-StructureV3" in peer and "| OCR | 2 | 0 | 1 |" in peer
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1 and "::error::GPU1 exited with 7" in output
+    assert "::warning::" not in output and "installation noise" not in output
+    assert "Downloading weights" not in output and "[GPU0] Incomplete" in output
+
+
+def test_unreported_worker_exit_preserves_diagnostics(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    report.feed("GPU0|Running OCR")
+    report.feed("GPU0|last output")
+    report.feed("container stopped")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    output = capsys.readouterr().out
+    assert "::warning::No exit status" in output
+    assert "::error::OCR container exited" in output and "container stopped" in output
+    assert output.index("[GPU0] Incomplete") < output.index("last output")
+    assert "UNKNOWN OCR / OCR" in summary.getvalue()
+
+
 def test_interleaved_workers(capsys):
     report = REPORT["ContainerReport"]("PaddleTest")
     for line in [
