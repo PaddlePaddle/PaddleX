@@ -154,6 +154,44 @@ exit "$STATUS"
     assert ("sample error" in summary.read_text()) == bool(status)
 
 
+def test_interleaved_ocr_workers(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    for line in [
+        "GPU0|Running UVDoc",
+        "GPU0|Passed UVDoc in 2.8s",
+        "GPU1|Running layout_parsing",
+        "GPU0|Running PP-StructureV3",
+        "GPU1|ValueError: empty layout",
+        "GPU0|Passed PP-StructureV3 in 85.0s",
+        "GPU0 exit 0",
+        "GPU1 exit 1",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, success = summary.getvalue().split("### GPU0")
+    assert "### OCR · exit 1" in failure
+    assert "FAIL OCR / layout_parsing" in failure and "empty layout" in failure
+    assert "PASS OCR / UVDoc" in success and "PASS OCR / PP-StructureV3" in success
+    assert "empty layout" not in success
+    output = capsys.readouterr().out
+    assert "[GPU0] Running OCR / PP-StructureV3" in output
+    assert "::error::GPU1 exited with 1 during OCR / layout_parsing" in output
+
+
+def test_ocr_worker_stopped_before_pipelines(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    report.feed("GPU0|Running UVDoc")
+    report.feed("GPU0 exit 1")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    assert "FAIL OCR / UVDoc" in summary.getvalue()
+    assert "::error::OCR container exited with 1" in capsys.readouterr().out
+    paddle_test = REPORT["ContainerReport"]("PaddleTest")
+    paddle_test.feed("GPU0|Running UVDoc")
+    assert paddle_test.gpus["GPU0"].first_case is None
+
+
 def test_interleaved_workers(capsys):
     report = REPORT["ContainerReport"]("PaddleTest")
     for line in [

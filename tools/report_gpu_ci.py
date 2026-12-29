@@ -102,8 +102,9 @@ def print_tail(tail, error):
 
 
 class Progress:
-    def __init__(self, label):
+    def __init__(self, label, *, ocr=False):
         self.label = label
+        self.ocr = ocr or label == "OCR"
         self.prefix = f"[{label}] " if label.startswith("GPU") else ""
         self.start = self.since = time.monotonic()
         self.end = self.first_case = self.download = None
@@ -141,7 +142,7 @@ class Progress:
             return
         self.tail.append(line[:800])
         event = command(line)
-        target = self.label == "OCR" and re.fullmatch(r"Running ([\w.-]+)", line)
+        target = self.ocr and re.fullmatch(r"Running ([\w.-]+)", line)
         if target:
             event = ("OCR", target[1], "predict")
         if line in COVERAGE_ERRORS:
@@ -264,19 +265,19 @@ class ContainerReport:
             parts.append(f"First case after {min(starts) - self.setup.start:.1f}s")
         return " · ".join(parts)
 
+    def worker(self, key):
+        if key not in self.gpus:
+            self.gpus[key] = Progress(key, ocr=self.setup.ocr)
+        return self.gpus[key]
+
     def feed(self, line):
         if line.startswith(("GPU0|", "GPU1|")):
-            key = line[:4]
-            if key not in self.gpus:
-                self.gpus[key] = Progress(key)
-            self.gpus[key].feed(line[5:])
+            self.worker(line[:4]).feed(line[5:])
             return
         end = re.fullmatch(r"(GPU[01]) exit ([0-9]{1,3})", line)
         if end:
-            if end[1] not in self.gpus:
-                self.gpus[end[1]] = Progress(end[1])
             self.exits[end[1]] = int(end[2])
-            self.gpus[end[1]].end = time.monotonic()
+            self.worker(end[1]).end = time.monotonic()
             print(line, flush=True)
             return
         if line in (
@@ -313,7 +314,7 @@ class ContainerReport:
             return
         setup = min(p.start for p in self.gpus.values()) - self.setup.start
         print(
-            f"### PaddleTest · exit {status} · shared setup {setup:.0f}s\n",
+            f"### {self.setup.label} · exit {status} · shared setup {setup:.0f}s\n",
             file=summary,
         )
         timings = self.setup_timings()
@@ -328,7 +329,7 @@ class ContainerReport:
         )
         if status and (missing or silent_failure or not any(self.exits.values())):
             print("**Container failed** — see the runner output.\n", file=summary)
-            print(f"::error::PaddleTest container exited with {status}")
+            print(f"::error::{self.setup.label} container exited with {status}")
             print_tail(self.setup.tail, self.setup.first_error)
         for key in sorted(self.gpus, key=lambda k: not self.exits.get(k)):
             if key in missing:

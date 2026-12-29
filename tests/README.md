@@ -44,6 +44,15 @@ Missing or duplicate cases fail CI. Smoke cases check common
 execution paths. They cannot guarantee coverage of a model absent from
 PaddleTest, so include focused regression tests with new functionality.
 
+Each training model starts with the module's default epoch count. PaddleTest
+can still override that value for individual models, such as PP-YOLOE.
+
+The [OCR runner](../tools/run_ocr_gpu_ci.py) checks all selected models
+before starting downstream pipelines. With two GPUs, it runs layout parsing
+and PP-StructureV3 on separate devices. The workers share verified sample
+images and keep independent model caches. Each case runs in a fresh process.
+During CI self-tests, the full PaddleTest suite runs PP-StructureV3 once.
+
 When adding a mapping, check shared imports and pipeline configurations,
 add positive and fallback tests in [test_gpu_ci_scope.py](test_gpu_ci_scope.py)
 and [test_parallel_gpu_ci.py](test_parallel_gpu_ci.py), and compare the

@@ -16,6 +16,7 @@
 """Exercise the actual worker shell and selection without installing Paddle."""
 
 import os
+import re
 import runpy
 import subprocess
 from pathlib import Path
@@ -42,8 +43,20 @@ run_command() {
     echo "PREDICT $2 $CUDA_VISIBLE_DEVICES $FIRST_ID"
     if [[ "$FAIL" == "$2" ]]; then exit 17; fi
 }
+function run_models(){
+    config_files=$1
+    for config_path in $config_files;do
+        model_name=$config_path
+        if [[ $model_name == PP-YOLOE_plus-* ]];then
+            epochs_iters=5
+        elif [[ $model_name == SOLOv2 ]];then
+            epochs_iters=10
+        fi
+        echo "EPOCHS $module_name $model_name -o Train.epochs_iters=${epochs_iters}"
+        train
+    done
+}
 train() {
-    model_name=Example
     mode=train
     device_info=$(get_device_list)
     if [[ $TEST_RANGE == inference ]]; then
@@ -80,10 +93,12 @@ IFS=$' '
 black_list_file=black_list.txt
 echo "SOURCE ${PADDLE_PDX_MODEL_SOURCE:-unset}"
 for name in $MODULES; do
-    lines=("$name")
+    lines=("$name" "${EPOCHS:-2}")
     line_num=0
     module_name=$(func_parser_value "${lines[line_num]}")
-    train
+    line_num=1
+    epochs_iters=$(func_parser_value "${lines[line_num]}")
+    run_models "${MODELS:-Example}"
 done
 if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then
     exit 0
@@ -191,8 +206,63 @@ def test_empty_worker_fails(tmp_path, monkeypatch, modules, pipelines):
     ],
 )
 def test_keep_serial_driver(tmp_path, monkeypatch, pr, scope, devices):
-    assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == DRIVER
+    expected = DRIVER if scope else ADAPTER["isolate_model_epochs"](DRIVER)
+    assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == expected
     assert not (tmp_path / "ci/gpu_suite.sh").exists()
+
+
+@pytest.mark.parametrize(
+    "pr,paths,default",
+    [
+        ("", [], 2),  # manual and nightly
+        ("1", ["paddlex/modules/base/trainer.py"], 3),  # distributed
+        ("1", ["tools/prepare_gpu_ci.py"], 2),  # parallel
+    ],
+)
+def test_model_epoch_overrides(tmp_path, monkeypatch, pr, paths, default):
+    models = "PicoDet-S PP-YOLOE_plus-S RT-DETR-L YOLOX-T SOLOv2 Other"
+    monkeypatch.setenv("MODELS", models)
+    monkeypatch.setenv("EPOCHS", str(default))
+    result = run_workers(
+        tmp_path,
+        monkeypatch,
+        "",
+        "object_detection image_classification",
+        "OCR",
+        pr=pr,
+        paths=paths,
+    )
+    assert result.returncode == 0, result.stdout
+    epochs = re.findall(
+        r"^(?:GPU[01]\|)?EPOCHS object_detection (\S+) -o Train\.epochs_iters=(\d+)$",
+        result.stdout,
+        re.MULTILINE,
+    )
+    assert epochs == list(
+        zip(
+            models.split(),
+            [str(default), "5", str(default), str(default), "10", str(default)],
+        )
+    )
+
+
+def test_epoch_adapter_rejects_drift():
+    isolate = ADAPTER["isolate_model_epochs"]
+    fixed = isolate(DRIVER)
+    assert isolate(fixed) == fixed
+    loop = "    for config_path in $config_files;do"
+    option = "-o Train.epochs_iters=${epochs_iters}"
+    for script in (
+        DRIVER.replace(loop, ""),
+        DRIVER + loop + "\n",
+        DRIVER.replace(loop, "") + loop + "\n",
+        DRIVER.replace("Train.epochs_iters", "Train.steps"),
+        DRIVER.replace(option, "") + option,
+        DRIVER.replace("epochs_iters=$(func_parser_value", "steps=$(func_parser_value"),
+        DRIVER.replace(loop, "    module_epochs_iters=3\n" + loop),
+    ):
+        with pytest.raises(ValueError, match="Unexpected PaddleTest epoch setup"):
+            isolate(script)
 
 
 @pytest.mark.parametrize("scope", ["", "pipeline", "inference"])
@@ -402,6 +472,7 @@ def test_selected_driver(tmp_path, monkeypatch, scope, paths, phases):
     assert "PIPE OCR" not in result.stdout
     if not scope:
         assert f"TRAIN {TABLE}  0,1" in result.stdout
+        assert f"EPOCHS {TABLE} Example -o Train.epochs_iters=2" in result.stdout
     cases = {"pipeline/" + name for name in TABLE_CASES}
     cases.update(f"{TABLE}/Example/{phase}" for phase in phases - {"dataset"})
     if "dataset" in phases:
@@ -608,7 +679,7 @@ def test_mixed_or_shared_paths_do_not_narrow(path):
 )
 def test_manual_or_missing_catalog_uses_full_driver(tmp_path, monkeypatch, pr, paths):
     driver = configure(tmp_path, monkeypatch, pr=pr, paths=paths)
-    assert driver.read_text() == DRIVER
+    assert driver.read_text() == ADAPTER["isolate_model_epochs"](DRIVER)
     assert not (driver.parent / "gpu_expected").exists()
 
 

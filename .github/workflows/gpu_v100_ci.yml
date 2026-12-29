@@ -483,7 +483,7 @@ jobs:
           # reporter blob too, and never import Python from the PR checkout.
           reporter="$RUNNER_TEMP/report_gpu_ci.py"
           git -C PaddleX cat-file blob HEAD:tools/report_gpu_ci.py > "$reporter"
-          echo "9fded020cc8f72c23464d447925439c7206577265f1569449e42f5fcec532fcf  $reporter" | sha256sum --check -
+          echo "c8cb275dcc930b32bb509f2cf3a26cbfa1c1169548f1101fb3c646f8cddb4169  $reporter" | sha256sum --check -
 
           # Self-tests must exercise the regular PaddleTest path without any
           # dependencies or model caches from the targeted run.

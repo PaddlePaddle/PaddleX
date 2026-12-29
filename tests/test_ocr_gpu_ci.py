@@ -14,6 +14,8 @@
 
 
 import importlib.util
+import itertools
+import os
 import subprocess
 from pathlib import Path
 
@@ -113,6 +115,7 @@ def test_download_retries_transient_failures_only(tmp_path, monkeypatch):
 
 
 def test_model_failure_stops_before_pipelines(monkeypatch):
+    monkeypatch.delenv("DEVICE_ID", raising=False)
     calls = []
 
     def fail(argv, check):
@@ -146,3 +149,93 @@ def test_structure_uses_pipeline_defaults(monkeypatch):
         SimpleNamespace(create_model=None, create_pipeline=create_pipeline),
     )
     ci.run_case("PP-StructureV3", "demo_paper.png")
+
+
+def test_pipeline_split_preserves_every_selection():
+    groups = list(ci.GROUPS)
+    for size in range(1, len(groups) + 1):
+        for names in itertools.combinations(groups, size):
+            cases = ci.select_cases(",".join(names))
+            first, second = ci.split_pipelines(cases)
+            assert "PP-StructureV3" in first and "layout_parsing" in second
+            assert sorted(first + second) == sorted(set(cases) & ci.PIPELINES.keys())
+    first, second = ci.split_pipelines(ci.select_cases("verify"))
+    assert second == ["layout_parsing", "table_recognition"]
+    assert sorted(first + second) == sorted(ci.PIPELINES.keys() - {"PP-StructureV3"})
+
+
+@pytest.mark.parametrize("failure", ["", "PP-DocLayoutV3", "layout_parsing"])
+def test_two_gpu_execution(tmp_path, monkeypatch, capsys, failure):
+    # Use real subprocesses and a rendezvous to prove that the two pipelines
+    # overlap and that a failed worker stops its peer before the next case.
+    script = tmp_path / "worker.py"
+    script.write_text(
+        """
+import os
+import sys
+import time
+from pathlib import Path
+
+_, flag, case, path = sys.argv
+root = Path(__file__).parent
+card = os.environ["CUDA_VISIBLE_DEVICES"]
+assert flag == "--case" and card == os.environ["DEVICE_ID"]
+assert Path(path).is_file()
+home = Path.home()
+assert home.name == "gpu" + card
+for var in ("TMPDIR", "XDG_CACHE_HOME", "PADDLE_HOME", "PADDLE_PDX_CACHE_HOME"):
+    assert home in Path(os.environ[var]).parents
+(root / case).write_text(card)
+if case in ("PP-StructureV3", "layout_parsing"):
+    assert (root / "PP-DocLayoutV4.done").exists()
+    peer = "layout_parsing" if card == "0" else "PP-StructureV3"
+    deadline = time.monotonic() + 10
+    while not (root / peer).exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    if case == "PP-StructureV3" and os.environ["FAIL_CASE"]:
+        time.sleep(10)
+if case == os.environ["FAIL_CASE"]:
+    sys.exit(7)
+(root / (case + ".done")).touch()
+""",
+        encoding="utf-8",
+    )
+    samples = []
+
+    def download(root, name):
+        samples.append(name)
+        path = root / name
+        path.touch()
+        return path
+
+    monkeypatch.setattr(ci, "sample", download)
+    monkeypatch.setattr(ci, "__file__", str(script))
+    monkeypatch.setenv("DEVICE_ID", "0,1")
+    monkeypatch.setenv("FAIL_CASE", failure)
+    parent = dict(os.environ)
+    if failure:
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            ci.main("layout")
+        assert exc.value.returncode == 7
+    else:
+        ci.main("layout")
+    assert dict(os.environ) == parent
+    assert samples == ["demo_paper.png", "table_recognition.jpg"]
+    output = capsys.readouterr().out
+    if failure == "PP-DocLayoutV3":
+        assert "GPU0 exit 7" in output and "GPU1|" not in output
+        assert not (tmp_path / "PP-DocLayoutV4").exists()
+        assert not any((tmp_path / case).exists() for case in ci.PIPELINES)
+    elif failure:
+        assert "GPU1 exit 7" in output and "GPU0 exit 0" not in output
+        assert not (tmp_path / "PP-StructureV3.done").exists()
+        assert not (tmp_path / "table_recognition").exists()
+    else:
+        assert "GPU0 exit 0" in output and "GPU1 exit 0" in output
+        for case in ci.select_cases("layout"):
+            card = (tmp_path / case).read_text()
+            assert card == (
+                "1" if case in ("layout_parsing", "table_recognition") else "0"
+            )
+            assert output.count(f"GPU{card}|Passed {case} in ") == 1
