@@ -297,6 +297,7 @@ def test_cpu_selection(tmp_path, paths, suite, gpu):
             [CI_TEST, "tests/test_parallel_gpu_ci.py"],
             [CI_TEST, "tests/test_parallel_gpu_ci.py"],
         ),
+        (["tests/test_gpu_ci_ddp.py"], ["tests/test_gpu_ci_ddp.py"]),
     ],
 )
 def test_cpu_exemptions_require_changed_tests(tmp_path, paths, required):

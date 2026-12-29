@@ -826,3 +826,125 @@ def test_install_smoke_missing_catalog_falls_back_to_parallel(tmp_path, monkeypa
     driver = configure(tmp_path, monkeypatch, paths=["setup.py"])
     assert not (driver.parent / "gpu_expected").exists()
     assert "parallel_gpu_ci.sh" in driver.read_text()
+
+
+# Keep the same preparation and phase boundaries as the upstream driver.
+# A successful tail must read the dataset list and weights left by training.
+HYBRID_DRIVER = (
+    DRIVER[: DRIVER.index("get_device_list()")]
+    + r"""
+func_parser_value() { echo "$1"; }
+get_device_list() {
+    if [[ $mode == predict || $suite_name == PaddleTS ]]; then echo gpu:0
+    else echo gpu:$DEVICE_ID; fi
+}
+prepare_dataset() {
+    train_data_file="$BASE_PATH/$module_name.txt"
+    check_dataset_cmd=dataset
+    run_command ${check_dataset_cmd} ${module_name}
+    touch "$train_data_file"
+}
+run_command() {
+    echo "CASE $1 $module_name $model_name $device_info"
+    [[ $FAIL != "$1" ]] || exit 17
+}
+run_models() {
+    for model_name in SLANet Other; do
+        model_output_path=${MODULE_OUTPUT_PATH}/${module_name}_output/${model_name}
+        for mode in train evaluate export predict; do
+            [[ $FAIL == missing && $mode == evaluate ]] && continue
+            device_info=$(get_device_list)
+            [[ -f "$train_data_file" ]] || exit 18
+            if [[ $mode == train ]]; then
+                mkdir -p "$model_output_path" && touch "$model_output_path/best" || exit 19
+            fi
+            [[ -f "$model_output_path/best" ]] || exit 20
+            run_mode_cmd=$mode
+            run_command ${run_mode_cmd} ${module_name}
+        done
+        if [[ ! -z $check_flag ]];then exit 21; fi
+        echo "CHECK $model_name"
+        rm "$model_output_path/best" || exit 22
+    done
+}
+prepare_and_run() {
+    if [[ -z $TEST_RANGE ]]; then
+            prepare_dataset
+    fi
+    run_models
+}
+check_pipeline() { echo "PIPE $1"; }
+IFS=$' '
+black_list_file=black_list.txt
+for name in $MODULES; do
+    lines=("$name")
+    line_num=0
+    module_name=$(func_parser_value "${lines[line_num]}")
+    if [[ $module_name == ts_* ]]; then suite_name=PaddleTS; else suite_name=PaddleOCR; fi
+    prepare_and_run
+done
+if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then exit 0; fi
+for pipeline_name in $PIPELINES; do
+    check_pipeline $pipeline_name "" "" $input
+done
+"""
+)
+
+
+@pytest.mark.parametrize("fail", ["", "train", "missing", "predict"])
+def test_distributed_barrier(tmp_path, fail):
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+    (ci / "black_list.txt").write_text("")
+    modules = [TABLE, "ts_classification"]
+    (ci / "pr_list.txt").write_text(
+        "".join(
+            f"config_path:paddlex/configs/modules/{module}/{name}.yaml\n"
+            for module in modules
+            for name in ("SLANet", "Other")
+        )
+    )
+    paths = [TABLE_TRAIN, "paddlex/modules/ts_classification/trainer.py"]
+    selection = ADAPTER["select_cases"](paths, "")
+    script = ADAPTER["prepare_training"](HYBRID_DRIVER, ci, paths, selection)
+    p = subprocess.run(
+        ["bash"],
+        input=script,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=dict(
+            os.environ,
+            MODULES=" ".join(modules),
+            PIPELINES=" ".join(selection[1]),
+            TEST_RANGE="",
+            DEVICE_ID="0,1",
+            FAIL=fail,
+        ),
+    )
+    if fail in ("train", "missing"):
+        assert p.returncode == (17 if fail == "train" else 1), p.stdout
+        assert (
+            "DDP exit " in p.stdout
+            and "GPU0|" not in p.stdout
+            and "GPU1|" not in p.stdout
+        )
+        if fail == "missing":
+            assert "ERROR: incomplete distributed training barrier" in p.stdout
+        return
+    assert p.returncode == (17 if fail else 0), p.stdout
+    before, after = p.stdout.split("DDP exit 0")
+    assert "GPU0|" not in before and "GPU1|" not in before
+    assert f"DDP|CASE train {TABLE} SLANet gpu:0,1" in before
+    assert f"DDP|CASE evaluate {TABLE} SLANet gpu:0,1" in before
+    assert "|CHECK " not in before
+    if not fail:
+        assert after.count("|CHECK ") == 4
+        assert re.search(r"GPU([01])\|CASE train ts_classification Other gpu:\1", after)
+        assert "CASE predict ts_classification Other gpu:0" in after
+        assert (
+            sorted((ci / "gpu_completed").read_text().splitlines())
+            == (ci / "gpu_expected").read_text().splitlines()
+        )

@@ -121,7 +121,13 @@ def prepare_suite_setup(setup, *, baked=False):
     )
 
 
-def prepare_parallel(script, ci, scope=""):
+def replace_once(text, marker, replacement):
+    if text.count(marker) != 1:
+        raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
+    return text.replace(marker, replacement)
+
+
+def prepare_parallel(script, ci, scope="", *, hybrid=False):
     """Split only after installation and environment checks, inside the GPU container."""
     boundary = "IFS=$' '\nblack_list_file="
     module = 'module_name=$(func_parser_value "${lines[line_num]}")'
@@ -148,6 +154,23 @@ def prepare_parallel(script, ci, scope=""):
         setup = setup.replace(
             predict, predict + "\n                ((predict_count+=1))"
         )
+    elif hybrid:
+        # Re-enter the same driver after the barrier. Reuse the checked dataset
+        # and the exact training output directory, including for artifact checks.
+        setup = replace_once(
+            setup, "\n            prepare_dataset\n", "\n            prepare_once\n"
+        )
+        output = "model_output_path=${MODULE_OUTPUT_PATH}/${module_name}_output/${model_name}"
+        setup = replace_once(
+            setup,
+            output,
+            output.replace("${MODULE_OUTPUT_PATH}", "${BASE_PATH}/outputs"),
+        )
+        setup = setup.replace(train, train + "\n            assign_phase || continue")
+        checks = "if [[ ! -z $check_flag ]];then"
+        setup = replace_once(
+            setup, checks, "if [[ $lane == DDP ]]; then continue; fi\n        " + checks
+        )
     elif not scope:
         setup = setup.replace(
             train,
@@ -159,7 +182,14 @@ def prepare_parallel(script, ci, scope=""):
     )
     # Check model work before PaddleTest's early exit. For pipeline-only
     # changes both workers must reach the pipeline loop and own a case.
-    if scope == "pipeline":
+    if hybrid:
+        suite = suite.replace(
+            early_exit, "if [[ $lane == DDP ]]; then exit 0; fi\n" + early_exit
+        )
+        suite = suite.replace(
+            pipeline, 'claim "pipeline-$pipeline_name" || continue\n    ' + pipeline
+        )
+    elif scope == "pipeline":
         suite = suite.replace(
             pipeline, 'owns_pipeline "$pipeline_name" || continue\n    ' + pipeline
         )
@@ -172,11 +202,15 @@ def prepare_parallel(script, ci, scope=""):
             )
         suite = suite.replace(early_exit, guard + "\n" + early_exit)
     suite = suite.replace(pipeline, pipeline + "\n    ((pipeline_count+=1))")
-    suite += (
-        '\n(( pipeline_count > 0 )) || { echo "ERROR: no pipelines ran"; exit 1; }\n'
-    )
+    if hybrid:
+        suite += '\nif (( !module_count && !pipeline_count )); then echo "GPU worker idle"; fi\n'
+    else:
+        suite += '\n(( pipeline_count > 0 )) || { echo "ERROR: no pipelines ran"; exit 1; }\n'
     (ci / "gpu_suite.sh").write_text(suite, encoding="utf-8")
-    return setup + 'source "$BASE_PATH/../tools/parallel_gpu_ci.sh"\n'
+    return (
+        setup
+        + f'hybrid={int(hybrid)}\nsource "$BASE_PATH/../tools/parallel_gpu_ci.sh"\n'
+    )
 
 
 # Use PaddleTest module IDs. Keep all the PR models in each selected module
@@ -262,6 +296,13 @@ def common_consumers(path):
     return set()
 
 
+def training_module(name):
+    return {
+        "table_recognition": "table_structure_recognition",
+        "layout_analysis": "layout_detection",
+    }.get(name, name)
+
+
 def select_cases(paths, scope):
     """Union affected cases within the hosted plan, preserving broad risk gates."""
     if not paths or scope not in ("", "inference", "pipeline"):
@@ -304,10 +345,7 @@ def select_cases(paths, scope):
                 configs.add(path)
                 module = config[1]
             elif source:
-                module = {
-                    "table_recognition": "table_structure_recognition",
-                    "layout_analysis": "layout_detection",
-                }.get(source[1], source[1])
+                module = training_module(source[1])
             elif path in _TRAIN_SMOKE:
                 # Keep installation, dataset, training, eval, predict and export.
                 modules.update(_SMOKE_MODELS)
@@ -401,11 +439,11 @@ def select_cases(paths, scope):
         return modules, pipelines, configs
 
 
-def restrict_cases(script, ci, scope, selection):
-    """Filter at the two PaddleTest loops and require actual completed cases."""
+def expected_cases(ci, scope, selection):
+    """Use the live PR catalog and phase exclusions, including for full PRs."""
     modules, pipelines, configs = selection
     blocked = set((ci / "black_list.txt").read_text().splitlines())
-    expected = {"pipeline/" + name for name in pipelines}
+    expected = {"pipeline/" + name for name in pipelines or ()}
     predictions, training, included = set(), set(), set()
     for line in (ci / "pr_list.txt").read_text().splitlines():
         if not line.strip() or line.startswith("#"):
@@ -416,7 +454,11 @@ def restrict_cases(script, ci, scope, selection):
         if not item:
             raise ValueError("Unexpected PaddleTest pr_list.txt format")
         path, module, model = item.groups()
-        if module not in modules or "All:" + model in blocked:
+        if "All:" + model in blocked:
+            continue
+        if module not in modules:
+            if pipelines is None:  # A new training module needs a device policy.
+                return
             continue
         included.add(path)
         if "Predict:" + model not in blocked:
@@ -437,13 +479,18 @@ def restrict_cases(script, ci, scope, selection):
         or predictions != modules
         or (not scope and training != modules)
     ):
+        return
+    return expected
+
+
+def restrict_cases(script, ci, scope, selection, *, expected=None):
+    """Filter at the two PaddleTest loops and require actual completed cases."""
+    modules, pipelines, _ = selection
+    if expected is None:
+        expected = expected_cases(ci, scope, selection)
+    if not expected:
         print("GPU selection unavailable in PaddleTest. Keeping the original scope.")
         return script
-
-    def replace_once(text, marker, replacement):
-        if text.count(marker) != 1:
-            raise ValueError(f"Unexpected PaddleTest driver layout: {marker}")
-        return text.replace(marker, replacement)
 
     def record(text, marker, case):
         return replace_once(
@@ -452,7 +499,7 @@ def restrict_cases(script, ci, scope, selection):
             marker + f'\n    echo "{case}" >> "$BASE_PATH/gpu_completed" || exit 1',
         )
 
-    if modules:
+    if modules and pipelines is not None:
         module = 'module_name=$(func_parser_value "${lines[line_num]}")'
         allowed = "|".join(sorted(modules))
         script = replace_once(
@@ -461,6 +508,7 @@ def restrict_cases(script, ci, scope, selection):
             module
             + f'\n            case "$module_name" in {allowed}) ;; *) continue ;; esac',
         )
+    if modules:
         if not scope:
             script = record(
                 script,
@@ -479,14 +527,15 @@ def restrict_cases(script, ci, scope, selection):
                 "$module_name/$model_name/predict",
             )
 
-    call = 'check_pipeline $pipeline_name "" "" $input'
-    allowed = "|".join(sorted(pipelines))
-    script = replace_once(
-        script,
-        call,
-        f'case "$pipeline_name" in {allowed}) ;; *) continue ;; esac\n    ' + call,
-    )
-    script = record(script, call, "pipeline/$pipeline_name")
+    if pipelines is not None:
+        call = 'check_pipeline $pipeline_name "" "" $input'
+        allowed = "|".join(sorted(pipelines))
+        script = replace_once(
+            script,
+            call,
+            f'case "$pipeline_name" in {allowed}) ;; *) continue ;; esac\n    ' + call,
+        )
+        script = record(script, call, "pipeline/$pipeline_name")
     (ci / "gpu_expected").write_text("\n".join(sorted(expected)) + "\n")
     (ci / "gpu_completed").write_text("")
     for kind, names in (("modules", modules), ("pipelines", pipelines)):
@@ -530,6 +579,112 @@ def needs_distributed(paths):
     )
 
 
+# Use one representative per suite on broad PRs. A module-specific change also
+# exercises that module's launcher, even if another module represents the suite.
+_DDP_SUITES = (
+    {"image_classification": "PP-LCNet_x0_25"},
+    {"semantic_segmentation": "PP-LiteSeg-T"},
+    {
+        "object_detection": "PicoDet-S",
+        "instance_segmentation": "Mask-RT-DETR-L",
+        "layout_detection": "PicoDet_layout_1x",
+    },
+    {
+        "text_detection": "PP-OCRv4_mobile_det",
+        "text_recognition": "PP-OCRv4_mobile_rec",
+        "table_structure_recognition": "SLANet",
+    },
+)
+_DDP_EVAL = {
+    "text_detection",
+    "text_recognition",
+    "table_structure_recognition",
+    "semantic_segmentation",
+}
+_LAUNCHERS = {
+    "PaddleDetection_api/instance_seg": "instance_segmentation",
+    "PaddleDetection_api/object_det": "object_detection",
+    "PaddleOCR_api/text_rec": "text_recognition",
+    "PaddleOCR_api/text_det": "text_detection",
+    "PaddleOCR_api/table_rec": "table_structure_recognition",
+}
+
+
+def distributed_phases(paths, modules, expected):
+    """Return exclusive phases, or None to keep the original distributed run."""
+    supported = {module for suite in _DDP_SUITES for module in suite}
+    if (
+        modules
+        - supported
+        - {"ts_classification", "ts_forecast", "ts_anomaly_detection"}
+    ):
+        return
+    affected = set()
+    models = set()
+    for path in paths:
+        config = re.fullmatch(r"paddlex/configs/modules/([^/]+)/([^/]+)\.yaml", path)
+        if config:
+            module, model = config.groups()
+            if f"{module}/{model}/train" not in expected:
+                return
+            if module in supported:
+                models.add((module, model))
+        elif path.startswith("paddlex/configs/modules/"):
+            return
+        source = re.match(r"(?:tests|paddlex)/modules/([^/]+)/", path)
+        if source:
+            affected.add(training_module(source[1]))
+        launcher = re.match(r"(?:tests|paddlex)/repo_apis/([^/]+/[^/]+)/", path)
+        if launcher and launcher[1] in _LAUNCHERS:
+            affected.add(_LAUNCHERS[launcher[1]])
+
+    for suite in _DDP_SUITES:
+        active = [module for module in suite if module in modules]
+        if not active:
+            continue
+        targets = affected.intersection(active)
+        if not targets and not any(module in suite for module, _ in models):
+            targets = {active[0]}
+        models.update((module, suite[module]) for module in targets)
+
+    phases = set()
+    for module, model in models:
+        phases.add(f"{module}/{model}/train")
+        if module in _DDP_EVAL:
+            phases.add(f"{module}/{model}/evaluate")
+    if phases <= expected:
+        return phases
+
+
+def prepare_training(script, ci, paths, selection):
+    """Partition a PR without changing the model or pipeline selection."""
+    if not paths:
+        print("GPU scope: distributed training regression")
+        return script
+    # None for pipelines leaves PaddleTest's full live pipeline loop untouched.
+    cases = selection or (set(CONSUMERS), None, set())
+    expected = expected_cases(ci, "", cases)
+    if not expected:
+        print("GPU selection unavailable in PaddleTest. Keeping the original scope.")
+        if needs_distributed(paths):
+            print("GPU scope: distributed training regression")
+            return script
+        print("GPU scope: two single-GPU workers")
+        return prepare_parallel(script, ci)
+    phases = distributed_phases(paths, cases[0], expected)
+    script = restrict_cases(script, ci, "", cases, expected=expected)
+    if phases is None:
+        print("GPU scope: distributed training regression")
+        return script
+    (ci / "gpu_ddp").write_text("".join(f"{item}\n" for item in sorted(phases)))
+    if phases:
+        print("GPU scope: representative DDP then two single-GPU workers")
+        print("GPU DDP models: " + ",".join(sorted({p.split("/")[1] for p in phases})))
+    else:
+        print("GPU scope: two single-GPU workers")
+    return prepare_parallel(script, ci, hybrid=True)
+
+
 def prepare_environment(script, *, baked, cached):
     """Reuse verified assets without removing the driver's environment checks."""
     if baked:
@@ -558,14 +713,11 @@ def prepare(driver):
     if os.environ.get("AGILE_PULL_ID") and os.environ.get("DEVICE_ID") == "0,1":
         paths = changed_paths(os.environ.get("CI_BASE_SHA"))
         selection = select_cases(paths, scope)
-        narrowed = False
-        if selection:
-            filtered = restrict_cases(script, driver.parent, scope, selection)
-            narrowed = filtered != script
-            script = filtered
-        if not scope and (narrowed or needs_distributed(paths)):
-            print("GPU scope: distributed training regression")
+        if not scope and (selection or needs_distributed(paths)):
+            script = prepare_training(script, driver.parent, paths, selection)
         elif scope in ("", "inference", "pipeline"):
+            if selection:
+                script = restrict_cases(script, driver.parent, scope, selection)
             # The console reporter matches this line exactly. The plan shows the scope.
             print("GPU scope: two single-GPU workers")
             script = prepare_parallel(script, driver.parent, scope)
