@@ -280,35 +280,38 @@ class BaseRunner(metaclass=abc.ABCMeta):
                 _ENCODING = locale.getpreferredencoding(False)
                 chars = []
                 out_stream_is_buffered = hasattr(out_stream, "buffer")
+
+                def flush_chars():
+                    line = b"".join(chars).decode(_ENCODING)
+                    if not out_stream_is_buffered:
+                        # We use line buffering.
+                        out_stream.write(line)
+                    else:
+                        out_stream.buffer.flush()
+                    for f in files:
+                        f.write(line)
+                    chars.clear()
+
                 while True:
-                    flush = False
                     char = await in_stream.read(1)
                     if char == b"":
+                        if chars:
+                            try:
+                                flush_chars()
+                            except UnicodeDecodeError as e:
+                                # The other pipe may still need draining.
+                                return e
                         break
                     if out_stream_is_buffered:
                         out_stream.buffer.write(char)
                     chars.append(char)
-                    if char == b"\n":
-                        flush = True
-                    elif char == b"\r":
-                        # NOTE: In order to get tqdm progress bars to produce normal outputs
-                        # we treat '\r' as an ending character of line
-                        flush = True
-                    if flush:
-                        line = b"".join(chars)
-                        line = line.decode(_ENCODING)
-                        if not out_stream_is_buffered:
-                            # We use line buffering
-                            out_stream.write(line)
-                        else:
-                            out_stream.buffer.flush()
-                        for f in files:
-                            f.write(line)
-                        chars.clear()
+                    # Keep treating CR as a line ending for tqdm progress bars.
+                    if char in (b"\n", b"\r"):
+                        flush_chars()
 
             async def _tee_proc_call(proc_call, out_files, err_files):
                 proc = await proc_call
-                await asyncio.gather(
+                stream_errors = await asyncio.gather(
                     _read_display_and_record_from_stream(
                         proc.stdout, sys.stdout, out_files
                     ),
@@ -318,6 +321,9 @@ class BaseRunner(metaclass=abc.ABCMeta):
                 )
                 # NOTE: https://docs.python.org/3/library/subprocess.html#subprocess.Popen.wait
                 retcode = await proc.wait()
+                for stream_error in stream_errors:
+                    if stream_error is not None:
+                        raise stream_error
                 return retcode
 
             # Non-blocking call with stdout and stderr piped
