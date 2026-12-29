@@ -273,8 +273,10 @@ jobs:
                       "paddlex/paddlex_cli.py", "paddlex/utils/install.py", "paddlex/utils/deps.py", "paddlex/utils/device.py",
                       "paddlex/inference/utils/official_models.py", "paddlex/utils/download.py",
                       "paddlex/utils/cache.py", "paddlex/utils/fonts.py",
+                      "paddlex/utils/env.py", "paddlex/utils/import_guard.py",
                   }
-                  or path.startswith(("paddlex/repo_manager/", "paddlex/repo_apis/", "paddlex/ops/"))
+                  # A changed weights URL can retain its old cache filename.
+                  or path.startswith(("paddlex/repo_manager/", "paddlex/repo_apis/", "paddlex/ops/", "paddlex/configs/modules/"))
                   or re.search(r"(?:^|/)requirements[^/]*[.]txt$", path)
               )
 

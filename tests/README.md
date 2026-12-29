@@ -75,8 +75,9 @@ Ordinary prediction jobs can reuse Paddle. Training jobs can also reuse the
 suite sources, packages and compiled operators after the image validates
 the installation inputs against the checkout. The editable install still
 uses the code under test. Dispatches, dependency, installer, suite API and
-native operator changes take the cold path. Keep that path working on
-runners without accelerated images.
+native operator changes take the cold path. Module YAML changes also bypass
+the snapshot so a new weight URL with the same filename gets exercised.
+Keep the cold path working on runners without accelerated images.
 
 PRs can consume a host-verified read-only asset snapshot at `/ci-cache`.
 Each worker uses writable local directories and private copies of mutable
