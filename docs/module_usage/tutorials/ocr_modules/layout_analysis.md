@@ -79,7 +79,7 @@ output = model.predict("document.png", layout_split_formula=True)
 
 在 PaddleOCR-VL 中，`layout_shape_mode="rect"` 使用轴对齐矩形裁图。公式行倾斜时，裁图可能带入相邻行的笔画。处理倾斜文档时可使用 `auto`，由产线在有四边形时按四边形裁图。
 
-<b>注：</b>PaddleX 支持多个模型托管平台，官方模型默认优先从 HuggingFace 下载。PaddleX 也支持通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 设置优先使用的托管平台，目前支持 `huggingface`、`aistudio`、`bos`、`modelscope`，如优先使用 `bos`：`PADDLE_PDX_MODEL_SOURCE="bos"`；
+<b>注：</b> PaddleX 默认优先从 Hugging Face 下载官方模型。可通过环境变量 `PADDLE_PDX_MODEL_SOURCE` 指定首选下载源，支持 `huggingface`、`modelscope` 和 `bos`。例如，设置 `PADDLE_PDX_MODEL_SOURCE=bos` 可优先从 BOS 下载。
 
 <details><summary>👉 <b>运行后，得到的结果为：（点击展开）</b></summary>
 

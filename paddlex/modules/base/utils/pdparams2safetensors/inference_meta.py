@@ -504,7 +504,7 @@ def _meta_slanet(model_name):
 def _meta_uvdoc():
     return {
         "Hpi": _hpi_simple(
-            "img", [[1, 3, 128, 64], [1, 3, 256, 128], [8, 3, 512, 256]]
+            "image", [[1, 3, 712, 488], [1, 3, 712, 488], [8, 3, 712, 488]]
         ),
     }
 

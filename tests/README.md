@@ -1,0 +1,59 @@
+# Placing tests for PaddleX GPU CI
+
+The hosted selector in [gpu_v100_ci.yml](../.github/workflows/gpu_v100_ci.yml)
+chooses the CPU suite and the broad GPU scope. Keep tests next to related
+tests under the directory that mirrors the code.
+
+| Code | Preferred test directory |
+| --- | --- |
+| `paddlex/modules/<module>/` | `tests/modules/<module>/` |
+| `paddlex/inference/models/<model>/` | `tests/inference/models/<model>/` or `tests/models/<model>/` |
+| `paddlex/inference/pipelines/<pipeline>/` | `tests/inference/pipelines/<pipeline>/` or `tests/pipelines/<pipeline>/` |
+
+For example, place table recognition regressions under
+`tests/pipelines/table_recognition/`. An ordinary flat test such as
+`tests/test_table_shapes.py` can accompany the source without expanding
+GPU coverage to unrelated training modules. CI checks the pytest report
+for at least one executed test in each required file. Use simple Python
+module names. A deleted test cannot satisfy a CPU-only exemption.
+
+## Reviewing a selected run
+
+Read **Select tests** for the scope and required CPU tests. The GPU job
+lists the actual modules and pipelines selected from the downloaded
+PaddleTest catalog. Both selectors compare the merge commit with its
+first parent and consider both paths of a rename.
+
+| Change | GPU coverage |
+| --- | --- |
+| OCR, document preprocessing or layout | Union of the matching OCR groups. Model lookup and HPI metadata changes can accompany these groups with the metadata CPU test and extra OCR coverage. |
+| Known models or pipelines | Affected modules and downstream pipelines, including shared detection consumers. |
+| Shared inference or unrecognized low-risk code | Representative text recognition and time-series predictions, image classification, OCR and PP-StructureV3. Mapped consumers stay in the selection. |
+| Pipeline-only changes outside the map | Representative pipelines including PP-StructureV3. Unknown pipeline configurations keep the broader suite. |
+| Known training modules | Dataset checks and every available PR model phase for those modules, with the original device settings. |
+| Package metadata (including `paddlex/version.py`) or selected training helpers | Representative text recognition and time-series training with evaluation, prediction, export and downstream pipelines. |
+| Package initialization, CLI and installation entry points, training infrastructure, launchers, mixed training and inference, or GPU execution logic | Broad regression. Manual and nightly dispatches retain full distributed coverage. |
+
+The [PaddleTest adapter](../tools/prepare_gpu_ci.py) keeps broad inference
+coverage for shared classification backbones. A changed model configuration
+must appear in the downloaded PR list to narrow training. Selected runs
+compare completed model phases and downstream pipelines with the expected
+list. Training selection respects PaddleTest's per-phase exclusions and
+requires at least one trainable model and one prediction per module.
+Missing or duplicate cases fail CI. Smoke cases check common
+execution paths. They cannot guarantee coverage of a model absent from
+PaddleTest, so include focused regression tests with new functionality.
+
+When adding a mapping, check shared imports and pipeline configurations,
+add positive and fallback tests in [test_gpu_ci_scope.py](test_gpu_ci_scope.py)
+and [test_parallel_gpu_ci.py](test_parallel_gpu_ci.py), and compare the
+selected commands with the full suite on the same source.
+
+## Nightly GPU status
+
+The scheduled workflow dispatches a distributed regression on `develop`
+when the GPU queue is idle. A full dispatch on that branch publishes
+**Nightly / GPU Regression** on its tested commit. The status links to the
+GPU run. A later schedule can repair a missing result for the current
+commit without repeating a successful regression. Scheduling and reporting
+changes alone require [the nightly tests](test_nightly_gpu.py) on CPU.

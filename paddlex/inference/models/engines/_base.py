@@ -55,6 +55,12 @@ class InferenceEngine(ABC, metaclass=AutoRegisterABCMetaClass):
     ) -> Optional[Tuple[LocalModelFormat, ...]]:
         return None
 
+    def get_official_model_formats(
+        self, model_name: str, engine_config: Dict[str, Any]
+    ) -> Optional[Tuple[LocalModelFormat, ...]]:
+        """Limit official downloads without restricting explicit local models."""
+        return self.get_supported_model_formats()
+
     def normalize_config(
         self,
         cfg: Optional[Union[Dict[str, Any], PaddlePredictorOption, BaseModel]],

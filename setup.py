@@ -22,7 +22,6 @@ from setuptools import find_packages, setup
 
 BASE_DEP_SPECS = {
     "aiohttp": ">= 3.9",
-    "aistudio-sdk": ">=0.3.5",
     "bce-python-sdk": ">= 0.9",
     "beautifulsoup4": "",
     "python-docx": "",
@@ -79,14 +78,14 @@ BASE_DEP_SPECS = {
     "shapely": "",
     "soundfile": "",
     "tiktoken": "",
-    "tokenizers": ">= 0.19",
+    # tokenizers 1.0.0 removed legacy APIs such as Tokenizer.from_buffer.
+    "tokenizers": ">= 0.19, < 1.0",
     "tqdm": "",
     "typing-extensions": "",
     "ujson": "",
 }
 
 REQUIRED_DEPS = [
-    "aistudio-sdk",
     "chardet",
     "colorlog",
     "filelock",

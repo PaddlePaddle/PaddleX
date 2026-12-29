@@ -264,6 +264,7 @@ def _select_engine_config_source(
 def _resolve_local_model_dir(
     *,
     inference_engine: InferenceEngine,
+    engine_config: Dict[str, Any],
     model_name: str,
     model_dir: Optional[str],
     model_dir_resolved: Optional[Path],
@@ -273,7 +274,9 @@ def _resolve_local_model_dir(
     return _resolve_model_dir(
         model_name,
         model_dir,
-        model_formats=inference_engine.get_supported_model_formats(),
+        model_formats=inference_engine.get_official_model_formats(
+            model_name, engine_config
+        ),
     )
 
 
@@ -429,13 +432,6 @@ def create_predictor(
     predictor_binding = _get_predictor_binding(model_name, engine)
 
     need_local = requested_engine.needs_local_model
-    model_dir_resolved = _resolve_local_model_dir(
-        inference_engine=requested_engine,
-        model_name=model_name,
-        model_dir=model_dir,
-        model_dir_resolved=model_dir_resolved,
-    )
-
     config_to_validate = _select_engine_config_source(
         engine=engine,
         engine_config=engine_config,
@@ -451,6 +447,13 @@ def create_predictor(
         config_to_validate,
         model_name=model_name,
         device=device,
+    )
+    model_dir_resolved = _resolve_local_model_dir(
+        inference_engine=requested_engine,
+        engine_config=normalized_engine_config,
+        model_name=model_name,
+        model_dir=model_dir,
+        model_dir_resolved=model_dir_resolved,
     )
     if need_local:
         requested_engine.ensure_model_files(model_dir_resolved)
