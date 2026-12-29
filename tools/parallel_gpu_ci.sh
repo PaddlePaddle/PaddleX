@@ -57,9 +57,7 @@ run_suite() (
     # Both pipeline workers need to reach the pipeline loop. In inference
     # mode GPU 0 runs official predictions while GPU 1 runs all pipelines.
     if [[ ${TEST_RANGE:-} == pipeline ]]; then LOCAL_RUN_WO_PIPLINE=0; fi
-    if [[ ${TEST_RANGE:-} == inference || ${TEST_RANGE:-} == pipeline ]]; then
-        export PADDLE_PDX_MODEL_SOURCE="${PADDLE_PDX_MODEL_SOURCE:-bos}"
-    fi
+    export PADDLE_PDX_MODEL_SOURCE="${PADDLE_PDX_MODEL_SOURCE:-bos}"
     MODULE_OUTPUT_PATH="$BASE_PATH/outputs/gpu$1"
     # Framework-specific downloaders also write directly under HOME.
     export HOME="$BASE_PATH/home-$1"
@@ -68,6 +66,9 @@ run_suite() (
     export PADDLE_PDX_CACHE_HOME="$BASE_PATH/cache-$1"
     export TMPDIR="$BASE_PATH/tmp-$1"
     mkdir -p "$MODULE_OUTPUT_PATH" "$TMPDIR" "$XDG_CACHE_HOME" || exit 1
+    if [[ -f /ci-cache/manifest.json ]]; then
+        python "$BASE_PATH/../tools/gpu_ci_cache.py" || exit 1
+    fi
     train_count=0
     predict_count=0
     pipeline_count=0

@@ -165,7 +165,7 @@ def test_workers(tmp_path, monkeypatch, fail):
     assert p.stdout.count("INSTALL") == 1
     assert p.stdout.count("SUITES --install -y") == 1
     if not fail:
-        assert p.stdout.count("|SOURCE unset") == 2
+        assert p.stdout.count("|SOURCE bos") == 2
         assert sorted(
             line
             for line in p.stdout.splitlines()
@@ -343,6 +343,44 @@ def test_prediction_setup_drift(tmp_path, marker):
         ADAPTER["prepare_parallel"](
             DRIVER.replace(marker, "changed"), tmp_path, "pipeline"
         )
+
+
+@pytest.mark.parametrize("baked", [True, False])
+def test_training_setup(tmp_path, monkeypatch, baked):
+    if baked:
+        monkeypatch.setenv("PDX_CI_BAKED_SUITES", "1")
+    else:
+        monkeypatch.delenv("PDX_CI_BAKED_SUITES", raising=False)
+    monkeypatch.delenv("PADDLE_PDX_MODEL_SOURCE", raising=False)
+    result = run_workers(
+        tmp_path, monkeypatch, "", "image_classification text_detection", "OCR"
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("INSTALL install --no-deps -e .[base]" in result.stdout) == baked
+    assert ("SUITES --install -y" in result.stdout) != baked
+    assert "--check_env" in result.stdout
+    assert "SOURCE bos" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "marker", ["[base]", "eval ${install_deps_cmd}", "--check_env", "pip freeze"]
+)
+def test_baked_setup_rejects_drift(marker):
+    with pytest.raises(ValueError, match="suite installation"):
+        ADAPTER["prepare_environment"](
+            DRIVER.replace(marker, "changed"), baked=True, cached=False
+        )
+
+
+def test_cached_dataset_command_preserves_arguments():
+    prepare = ADAPTER["prepare_environment"]
+    cmd = "python ${BASE_PATH}/tools.py --download_dataset --config_path test --dataset_url url"
+    assert prepare(cmd, baked=False, cached=True) == cmd.replace(
+        "${BASE_PATH}/tools.py", "tools/gpu_ci_cache.py"
+    )
+    assert prepare(cmd, baked=False, cached=False) == cmd
+    with pytest.raises(ValueError, match="dataset downloader"):
+        prepare(cmd + cmd, baked=False, cached=True)
 
 
 def test_reject_prediction_driver_drift(tmp_path):
@@ -564,6 +602,59 @@ def test_shared_detection_predictors():
         "table_recognition",
         "PP-StructureV3",
     } <= pipelines
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "base.py",
+        "_parallel.py",
+        "__init__.py",
+        "components/common/crop_image_regions.py",
+        "components/faisser.py",
+    ],
+)
+def test_shared_pipeline_code_keeps_entire_catalog(relative):
+    path = "paddlex/inference/pipelines/" + relative
+    select = ADAPTER["select_cases"]
+    assert select([path], "pipeline") is None
+    assert select([TABLE_PIPELINE, path], "pipeline") is None
+    assert select([path, TABLE_MODEL], "inference") is None
+
+
+def test_shared_pipeline_driver_includes_future_cases(tmp_path, monkeypatch):
+    cases = {"PP-StructureV3", "OCR", "image_classification", "ts_forecast", "future"}
+    result = run_workers(
+        tmp_path,
+        monkeypatch,
+        "pipeline",
+        "text_recognition",
+        " ".join(sorted(cases)),
+        paths=["paddlex/inference/pipelines/base.py"],
+    )
+    assert result.returncode == 0, result.stdout
+    assert sorted(re.findall(r"GPU[01]\|PIPE (\S+)", result.stdout)) == sorted(cases)
+    assert "|TRAIN " not in result.stdout and "|PREDICT " not in result.stdout
+
+
+def test_shared_document_model_consumers():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        ["paddlex/inference/models/doc_vlm/modeling/GOT_ocr_2_0.py"], "inference"
+    )
+    assert modules == {TABLE, "text_recognition", "ts_classification"}
+    assert pipelines == TABLE_CASES | {
+        "formula_recognition",
+        "OCR",
+        "image_classification",
+    }
+
+
+def test_shared_translation_result_consumers():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        ["paddlex/inference/pipelines/pp_doctranslation/result.py"], "pipeline"
+    )
+    assert not modules
+    assert pipelines == TABLE_CASES | {"OCR", "image_classification"}
 
 
 @pytest.mark.parametrize(

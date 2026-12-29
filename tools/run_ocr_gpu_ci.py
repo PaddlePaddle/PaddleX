@@ -17,6 +17,7 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import os
 import signal
 import subprocess
@@ -26,6 +27,20 @@ import time
 from pathlib import Path
 
 import requests
+
+
+def _load_cache():
+    # Resolve the sibling for both direct execution and loading by file path.
+    spec = importlib.util.spec_from_file_location(
+        "gpu_ci_cache", Path(__file__).with_name("gpu_ci_cache.py")
+    )
+    cache = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cache)
+    return cache
+
+
+gpu_ci_cache = _load_cache()
+_CACHE_MANIFEST = Path("/ci-cache/manifest.json")
 
 # Use the same inputs as PaddleTest. A partial response must never become a fixture.
 SAMPLES = {
@@ -101,6 +116,10 @@ def sample(root, name):
     path = root / name
     if path.exists():
         return path
+    if _CACHE_MANIFEST.is_file():
+        cached = gpu_ci_cache.sample(name, SAMPLES[name])
+        if cached is not None:
+            return cached
     prefix = "" if name == "general_formula_recognition.png" else "imgs/"
     url = (
         f"https://paddle-model-ecology.bj.bcebos.com/paddlex/{prefix}demo_image/{name}"
@@ -244,6 +263,9 @@ async def run_parallel(root, cases):
     names = dict.fromkeys(CASES[c][0] for c in cases)
     samples = {name: sample(root, name) for name in names}
     envs = [worker_env(root, card) for card in range(2)]
+    if _CACHE_MANIFEST.is_file():
+        for env in envs:
+            gpu_ci_cache.seed(env)
     models = [case for case in cases if case in MODELS]
     await run_cases(0, models, samples, envs[0])
 

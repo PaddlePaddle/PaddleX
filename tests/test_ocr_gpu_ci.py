@@ -16,6 +16,7 @@
 import asyncio
 import importlib.util
 import itertools
+import json
 import os
 import signal
 import subprocess
@@ -31,6 +32,15 @@ spec = importlib.util.spec_from_file_location(
 )
 ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
+
+
+@pytest.fixture(autouse=True)
+def snapshot(tmp_path, monkeypatch):
+    # Never read a real worker's mounted snapshot, even when running in CI.
+    root = tmp_path / "snapshot"
+    monkeypatch.setattr(ci, "_CACHE_MANIFEST", root / "manifest.json")
+    monkeypatch.setattr(ci.gpu_ci_cache, "_CACHE", root)
+    return root
 
 
 def test_gpu_case_inventory():
@@ -115,6 +125,32 @@ def test_download_retries_transient_failures_only(tmp_path, monkeypatch):
     assert ci.sample(tmp_path, name).read_bytes() == b"abc"
     assert ci.sample(tmp_path, name).read_bytes() == b"abc"
     assert len(attempts) == 3
+
+
+def test_snapshot_sample_and_both_worker_caches(snapshot, tmp_path, monkeypatch):
+    name = "demo_paper.png"
+    sample = snapshot / "samples" / name
+    sample.parent.mkdir(parents=True)
+    sample.write_bytes(b"example")
+    monkeypatch.setitem(ci.SAMPLES, name, ci.hashlib.sha256(b"example").hexdigest())
+    monkeypatch.delattr(ci.requests, "get")
+    font = snapshot / "fonts/demo.ttf"
+    font.parent.mkdir()
+    font.write_bytes(b"abc")
+    assets = {"fonts/demo.ttf": {"bytes": 3}}
+    (snapshot / "manifest.json").write_text(json.dumps({"format": 1, "assets": assets}))
+    seen = set()
+
+    async def run_cases(card, cases, samples, env):
+        assert samples == {name: sample}
+        cache = Path(env["PADDLE_PDX_CACHE_HOME"])
+        assert cache == tmp_path / f"gpu{card}" / ".paddlex"
+        assert (cache / "fonts/demo.ttf").samefile(font)
+        seen.add(card)
+
+    monkeypatch.setattr(ci, "run_cases", run_cases)
+    asyncio.run(ci.run_parallel(tmp_path, ["PP-StructureV3", "layout_parsing"]))
+    assert seen == {0, 1}
 
 
 def test_model_failure_stops_before_pipelines(monkeypatch):

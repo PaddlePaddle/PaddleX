@@ -31,6 +31,10 @@ COVERAGE_ERRORS = {
     "ERROR: no official predictions ran": "predictions",
     "ERROR: no pipelines ran": "pipelines",
 }
+SUITE_MESSAGES = {
+    "GPU setup: training suites skipped": "skipped",
+    "GPU setup: using preinstalled training suites": "preinstalled",
+}
 
 
 def clean(line):
@@ -245,6 +249,7 @@ class ContainerReport:
         self.gpus = {}
         self.exits = {}
         self.stages = {}
+        self.suite_status = None
         self.selection = {}
 
     def setup_timings(self):
@@ -257,11 +262,12 @@ class ContainerReport:
             ("Training suites", "Freeze"),
         ):
             if name in stages and end in stages:
-                if name == "Training suites" and "Skipped" in stages:
-                    parts.append("Training suites skipped")
+                if name == "Training suites" and self.suite_status:
+                    parts.append(f"{name} {self.suite_status}")
                 else:
                     parts.append(f"{name} {stages[end] - stages[name]:.1f}s")
-        starts = [p.first_case for p in self.gpus.values() if p.first_case is not None]
+        workers = self.gpus.values() if self.gpus else (self.setup,)
+        starts = [p.first_case for p in workers if p.first_case is not None]
         if starts:
             parts.append(f"First case after {min(starts) - self.setup.start:.1f}s")
         return " · ".join(parts)
@@ -296,13 +302,15 @@ class ContainerReport:
                 print(line, flush=True)
             if line == "+ pip uninstall paddlepaddle -y":
                 self.stages.setdefault("Paddle", time.monotonic())
-            elif line.startswith("+ eval pip install -e "):
+            elif line.startswith(
+                ("+ eval pip install -e ", "+ eval pip install --no-deps -e ")
+            ):
                 self.stages.setdefault("PaddleX", time.monotonic())
             elif line.startswith("+ eval paddlex --install "):
                 self.stages.setdefault("Training suites", time.monotonic())
-            elif line == "GPU setup: training suites skipped":
+            elif line in SUITE_MESSAGES:
                 self.stages.setdefault("Training suites", time.monotonic())
-                self.stages["Skipped"] = True
+                self.suite_status = SUITE_MESSAGES[line]
             elif line == "+ pip freeze":
                 self.stages.setdefault("Freeze", time.monotonic())
         self.setup.feed(line)
@@ -310,18 +318,21 @@ class ContainerReport:
     def finish(self, status, summary):
         for kind, names in self.selection.items():
             print(f"Selected {kind} — `{names}`\n", file=summary)
-        if not self.gpus:
+        if self.gpus:
+            setup = min(p.start for p in self.gpus.values()) - self.setup.start
+            print(
+                f"### {self.setup.label} · exit {status} · shared setup {setup:.0f}s\n",
+                file=summary,
+            )
+        else:
+            # Distributed training stays in the parent process.
             self.setup.finish(status, summary)
-            return
-        setup = min(p.start for p in self.gpus.values()) - self.setup.start
-        print(
-            f"### {self.setup.label} · exit {status} · shared setup {setup:.0f}s\n",
-            file=summary,
-        )
         timings = self.setup_timings()
         if timings:
             print(timings, flush=True)
             print(timings + "\n", file=summary)
+        if not self.gpus:
+            return
         missing = {"GPU0", "GPU1"} - self.exits.keys()
         # A failed worker can stop its peer or fail before that peer starts.
         # Keep the container diagnostics for failures with no worker output.

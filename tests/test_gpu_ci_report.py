@@ -384,6 +384,35 @@ def test_setup_and_model_download_timings(monkeypatch, capsys, skip):
     assert "5.0s for 1 observed" in summary.getvalue()
 
 
+@pytest.mark.parametrize("parallel", [False, True])
+def test_preinstalled_suite_timings(monkeypatch, capsys, parallel):
+    monkeypatch.setattr(REPORT["time"], "monotonic", lambda: now)
+    now = 0
+    report = REPORT["ContainerReport"]("PaddleTest")
+    prefix = "GPU0|" if parallel else ""
+    for now, line in [
+        (1, "+ pip uninstall paddlepaddle -y"),
+        (5, "+ eval pip install --no-deps -e '.[base]'"),
+        (8, "+ eval pip install --no-deps -e '.[base]'"),
+        (12, "GPU setup: using preinstalled training suites"),
+        (12, "+ pip freeze"),
+        (15, prefix + MODEL + "train"),
+        (20, prefix + "++ last_status=0"),
+    ]:
+        report.feed(line)
+    if parallel:
+        report.feed("GPU0 exit 0")
+        report.feed("GPU1 exit 0")
+    summary = io.StringIO()
+    report.finish(0, summary)
+    for text in (summary.getvalue(), capsys.readouterr().out):
+        assert (
+            text.count("Paddle 4.0s · PaddleX 7.0s · Training suites preinstalled") == 1
+        )
+        assert "First case after 15.0s" in text
+        assert "PASS Model / model" in text
+
+
 def test_selected_cases_are_bounded_and_in_summary(capsys):
     report = REPORT["ContainerReport"]("PaddleTest")
     for line in (
