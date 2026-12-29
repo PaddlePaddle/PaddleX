@@ -13,10 +13,13 @@
 # limitations under the License.
 
 
+import asyncio
 import importlib.util
 import itertools
 import os
+import signal
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 import numpy as np
@@ -239,3 +242,81 @@ if case == os.environ["FAIL_CASE"]:
                 "1" if case in ("layout_parsing", "table_recognition") else "0"
             )
             assert output.count(f"GPU{card}|Passed {case} in ") == 1
+
+
+def test_parallel_failure_awaits_peer_cleanup(tmp_path, monkeypatch):
+    async def check():
+        started = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        async def run_cases(card, cases, samples, env):
+            if not cases:
+                return
+            if card == 1:
+                await started.wait()
+                raise subprocess.CalledProcessError(7, cases)
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                cleaned.set()
+
+        monkeypatch.setattr(ci, "run_cases", run_cases)
+        monkeypatch.setattr(ci, "sample", lambda root, name: root / name)
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            await ci.run_parallel(tmp_path, ["PP-StructureV3", "layout_parsing"])
+        assert exc.value.returncode == 7
+        # Check before asyncio.run shuts down the event loop and cancels tasks.
+        assert cleaned.is_set()
+
+    asyncio.run(asyncio.wait_for(check(), timeout=5))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
+def test_cancel_case_with_orphan_holding_stdout(tmp_path, monkeypatch):
+    script = tmp_path / "worker.py"
+    script.write_text(
+        """
+import subprocess
+import sys
+from pathlib import Path
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+Path(__file__).with_suffix(".pid").write_text(str(child.pid))
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ci, "__file__", str(script))
+    spawn = asyncio.create_subprocess_exec
+    proc = None
+
+    async def capture(*args, **kwargs):
+        nonlocal proc
+        proc = await spawn(*args, **kwargs)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+
+    async def check():
+        samples = {"demo_paper.png": tmp_path / "demo_paper.png"}
+        task = asyncio.create_task(ci.run_cases(0, ["PP-StructureV3"], samples, {}))
+        while proc is None or proc.returncode is None:
+            await asyncio.sleep(0.01)
+        assert proc.returncode == 0 and not proc.stdout.at_eof()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert proc.stdout.at_eof()
+
+    async def exercise():
+        try:
+            await asyncio.wait_for(check(), timeout=5)
+        finally:
+            # Keep a broken implementation from leaking a sleeping process.
+            pid = script.with_suffix(".pid")
+            if pid.exists() and not proc.stdout.at_eof():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pid.read_text()), signal.SIGKILL)
+
+    asyncio.run(exercise())

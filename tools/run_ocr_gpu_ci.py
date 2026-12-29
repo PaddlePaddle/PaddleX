@@ -18,6 +18,7 @@
 import asyncio
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -208,6 +209,7 @@ async def run_cases(card, cases, samples, env):
         proc = await asyncio.create_subprocess_exec(
             *argv,
             env=env,
+            start_new_session=os.name == "posix",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             # Download progress can contain many carriage returns before a newline.
@@ -217,14 +219,18 @@ async def run_cases(card, cases, samples, env):
             async for line in proc.stdout:
                 print(prefix + line.decode(errors="replace").rstrip("\n"), flush=True)
             status = await proc.wait()
-        finally:
-            # A failure on the other GPU cancels this worker.
-            if proc.returncode is None:
-                try:
+        except BaseException:
+            # A descendant can still hold stdout after the case process exits.
+            # Kill its entire session's process group before draining the pipe.
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                elif proc.returncode is None:
                     proc.kill()
-                except ProcessLookupError:
-                    pass
-                await proc.communicate()
+            except ProcessLookupError:
+                pass
+            await proc.communicate()
+            raise
         if status:
             print(
                 f"GPU{card} exit {status if status > 0 else 128 - status}", flush=True
@@ -245,9 +251,18 @@ async def run_parallel(root, cases):
         await run_cases(card, pipelines, samples, envs[card])
         print(f"GPU{card} exit 0", flush=True)
 
-    await asyncio.gather(
-        *(worker(card, group) for card, group in enumerate(split_pipelines(cases)))
-    )
+    workers = [
+        asyncio.create_task(worker(card, group))
+        for card, group in enumerate(split_pipelines(cases))
+    ]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        # gather propagates the first failure while its sibling keeps running.
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
 
 
 def main(groups):

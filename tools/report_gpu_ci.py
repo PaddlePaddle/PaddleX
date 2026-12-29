@@ -199,8 +199,9 @@ class Progress:
         error = self.first_error
         failed = " / ".join((*self.case, self.phase))
         self.finish_case("FAIL" if status else "PASS" if self.complete else "UNKNOWN")
+        result = "incomplete" if status is None else f"exit {status}"
         print(
-            f"### {self.label} · exit {status} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
+            f"### {self.label} · {result} · {(self.end or time.monotonic()) - self.start:.0f}s\n",
             file=summary,
         )
         if self.downloads:
@@ -322,21 +323,25 @@ class ContainerReport:
             print(timings, flush=True)
             print(timings + "\n", file=summary)
         missing = {"GPU0", "GPU1"} - self.exits.keys()
-        if missing:
-            print(f"::warning::No exit status for {', '.join(sorted(missing))}.")
-        silent_failure = any(
-            code and not self.gpus[key].tail for key, code in self.exits.items()
+        # A failed worker can stop its peer or fail before that peer starts.
+        # Keep the container diagnostics for failures with no worker output.
+        reported_failure = any(
+            code and self.gpus[key].tail for key, code in self.exits.items()
         )
-        if status and (missing or silent_failure or not any(self.exits.values())):
+        if missing and not reported_failure:
+            print(f"::warning::No exit status for {', '.join(sorted(missing))}.")
+        if status and not reported_failure:
             print("**Container failed** — see the runner output.\n", file=summary)
             print(f"::error::{self.setup.label} container exited with {status}")
             print_tail(self.setup.tail, self.setup.first_error)
         for key in sorted(self.gpus, key=lambda k: not self.exits.get(k)):
+            progress = self.gpus[key]
             if key in missing:
-                print(f"### {key} · incomplete\n", file=summary)
-                print_tail(self.gpus[key].tail, self.gpus[key].first_error)
-            else:
-                self.gpus[key].finish(self.exits[key], summary)
+                print(f"[{key}] Incomplete")
+                if not reported_failure or progress.first_error:
+                    print_tail(progress.tail, progress.first_error)
+            # None preserves completed cases and marks an interrupted case UNKNOWN.
+            progress.finish(self.exits.get(key), summary)
 
 
 def main(args):
