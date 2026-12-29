@@ -13,6 +13,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+import copy
 import queue
 import re
 import threading
@@ -1693,6 +1694,13 @@ class _PaddleOCRVLPipeline(BasePipeline):
             ):
                 if key in source:
                     result[key] = source[key]
+            if "model_settings" in source:
+                # The engine pages carry a normalized copy of the settings
+                # (``format_block_content`` forced off); keep the user's own.
+                # One settings dict is shared by every page of a prediction, so
+                # copy it to keep the rebuilt pages independent of each other
+                # and of the input results, as the engine copies were.
+                result["model_settings"] = copy.deepcopy(source["model_settings"])
             result.setdefault("page_count", len(res_list))
             results.append(result)
         cfg = self._doc_postprocessor.config

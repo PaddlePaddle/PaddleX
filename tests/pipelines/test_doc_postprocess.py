@@ -67,6 +67,9 @@ from paddlex.inference.pipelines.paddleocr_vl.doc_postprocess.engine import (
     text_features,
     unified,
 )
+from paddlex.inference.pipelines.paddleocr_vl.doc_postprocess.pipeline import (
+    _page_input,
+)
 from paddlex.inference.pipelines.paddleocr_vl.pipeline import _PaddleOCRVLPipeline
 from paddlex.inference.pipelines.paddleocr_vl.result import (
     PaddleOCRVLBlock,
@@ -399,6 +402,57 @@ def _create_dummy_portable_bundle(root: Path):
         encoding="utf-8",
     )
     return root
+
+
+def _pipeline_with_stub_doc_postprocessor(models_dir):
+    """A pipeline whose document post-processor mirrors the engine's page shape.
+
+    `_page_input()` hands the engine a normalized copy of each page with
+    `format_block_content` off, and the engine copies `width`, `height` and
+    `model_settings` from that copy into its output pages.
+    """
+    pipeline = object.__new__(_PaddleOCRVLPipeline)
+    pipeline.use_doc_postprocess = None
+    pipeline.doc_postprocess_models_dir = str(models_dir)
+    pipeline.doc_postprocess_device = "cpu"
+    pipeline._download_doc_postprocess_models = False
+    pipeline._doc_postprocess_warned = False
+
+    def process(res_list, doc_name=None, images=None):
+        engine_pages = []
+        for res in res_list:
+            data, _, _ = _page_input(res)
+            engine_page = {
+                key: data[key] for key in ("width", "height", "model_settings")
+            }
+            engine_page["parsing_res_list"] = [
+                {
+                    "block_label": block["block_label"],
+                    "block_content": block["block_content"],
+                    "block_bbox": block["block_bbox"],
+                }
+                for block in data["parsing_res_list"]
+            ]
+            engine_pages.append(engine_page)
+        return DocPostprocessResult(
+            doc_name="doc",
+            input_path="doc.pdf",
+            page_count=len(res_list),
+            markdown_text="",
+            pages=engine_pages,
+            images={},
+            events={},
+            timings={"total_ms": 1.0},
+        )
+
+    pipeline._doc_postprocessor = SimpleNamespace(
+        models_dir=models_dir,
+        config=DocPostprocessConfig(),
+        available=lambda: True,
+        process=process,
+        close=lambda: None,
+    )
+    return pipeline
 
 
 class TestArchitectureHygiene:
@@ -1063,6 +1117,106 @@ class TestPaddleOCRVLIntegration:
         assert len(per_page) == 2
         assert per_page[0]["parsing_res_list"][0].label == "doc_title"
         assert per_page[1]["parsing_res_list"][0].title_level == 1
+
+    def test_restructure_pages_keeps_model_settings_after_doc_postprocess(
+        self, tmp_path
+    ):
+        pipeline = _pipeline_with_stub_doc_postprocessor(tmp_path)
+
+        settings = {
+            "use_doc_preprocessor": False,
+            "use_layout_detection": False,
+            "use_chart_recognition": False,
+            "format_block_content": True,
+        }
+        table_html = "<table><tr><td>a</td><td>b</td></tr></table>"
+        pages = [
+            PaddleOCRVLResult(
+                {
+                    "input_path": "doc.pdf",
+                    "page_index": page_idx,
+                    "page_count": 2,
+                    "width": 500,
+                    "height": 600,
+                    "model_settings": dict(settings),
+                    "parsing_res_list": [
+                        PaddleOCRVLBlock(
+                            label="table", bbox=[20, 30, 300, 200], content=table_html
+                        ),
+                        PaddleOCRVLBlock(
+                            label="text", bbox=[20, 220, 300, 260], content="note"
+                        ),
+                    ],
+                }
+            )
+            for page_idx in range(2)
+        ]
+
+        def check(results):
+            for res in results:
+                assert res["model_settings"] == settings
+                data = res.json["res"]
+                assert data["model_settings"] == settings
+                table = data["parsing_res_list"][0]
+                assert table["block_content"] != table_html
+                assert "margin: auto" in table["block_content"]
+
+        # Control: the basic restructuring path keeps the settings untouched.
+        check(list(pipeline.restructure_pages(pages, relevel_titles=False)))
+        per_page = list(pipeline.restructure_pages(pages))
+        assert len(per_page) == 2
+        check(per_page)
+        concat = list(pipeline.restructure_pages(pages, concatenate_pages=True))
+        assert len(concat) == 1
+        check(concat)
+
+    def test_restructure_pages_doc_postprocess_settings_are_page_copies(self, tmp_path):
+        pipeline = _pipeline_with_stub_doc_postprocessor(tmp_path)
+        # One prediction shares a single settings dict across its pages.
+        settings = {
+            "use_doc_preprocessor": False,
+            "use_layout_detection": False,
+            "use_chart_recognition": False,
+            "format_block_content": False,
+            "markdown_ignore_labels": ["header"],
+        }
+        pages = [
+            PaddleOCRVLResult(
+                {
+                    "input_path": "doc.pdf",
+                    "page_index": page_idx,
+                    "page_count": 2,
+                    "width": 500,
+                    "height": 600,
+                    "model_settings": settings,
+                    "parsing_res_list": [
+                        PaddleOCRVLBlock(
+                            label="text", bbox=[20, 20, 300, 60], content="note"
+                        )
+                    ],
+                }
+            )
+            for page_idx in range(2)
+        ]
+
+        per_page = list(pipeline.restructure_pages(pages))
+        assert len(per_page) == 2
+        # Editing one rebuilt page's settings leaves the other page and the
+        # input results untouched, as the engine's own copies did.
+        first = per_page[0]["model_settings"]
+        first["format_block_content"] = True
+        first["markdown_ignore_labels"].append("footer")
+        second = per_page[1]["model_settings"]
+        assert second["format_block_content"] is False
+        assert second["markdown_ignore_labels"] == ["header"]
+        assert settings == {
+            "use_doc_preprocessor": False,
+            "use_layout_detection": False,
+            "use_chart_recognition": False,
+            "format_block_content": False,
+            "markdown_ignore_labels": ["header"],
+        }
+        assert all(page["model_settings"] is settings for page in pages)
 
     def test_restructure_pages_concatenate_serving_and_docx_export(self, tmp_path):
         dst = _create_dummy_portable_bundle(tmp_path / "dst_portable")
