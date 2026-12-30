@@ -306,6 +306,18 @@ class DBPostProcess:
         ], "Score mode must be in [slow, fast] but got: {}".format(score_mode)
         self.use_dilation = use_dilation
 
+    def _find_contours(self, bitmap, max_candidates):
+        contours = cv2.findContours(
+            (bitmap * 255).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+        )[-2]
+        limit = self.max_candidates if max_candidates is None else max_candidates
+        if len(contours) > limit:
+            logging.warning(
+                f"Found {len(contours)} contours, exceeding max_candidates={limit}. "
+                f"Only the first {limit} contours will be processed."
+            )
+        return contours[:limit]
+
     def polygons_from_bitmap(
         self,
         pred,
@@ -314,6 +326,7 @@ class DBPostProcess:
         dest_height,
         box_thresh,
         unclip_ratio,
+        max_candidates=None,
     ):
         """_bitmap: single map with shape (1, H, W), whose values are binarized as {0, 1}"""
 
@@ -324,11 +337,7 @@ class DBPostProcess:
         boxes = []
         scores = []
 
-        contours, _ = cv2.findContours(
-            (bitmap * 255).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
-        )
-
-        for contour in contours[: self.max_candidates]:
+        for contour in self._find_contours(bitmap, max_candidates):
             epsilon = 0.002 * cv2.arcLength(contour, True)
             approx = cv2.approxPolyDP(contour, epsilon, True)
             points = approx.reshape((-1, 2))
@@ -371,6 +380,7 @@ class DBPostProcess:
         dest_height,
         box_thresh,
         unclip_ratio,
+        max_candidates=None,
     ):
         """_bitmap: single map with shape (1, H, W), whose values are binarized as {0, 1}"""
 
@@ -379,20 +389,9 @@ class DBPostProcess:
         width_scale = dest_width / width
         height_scale = dest_height / height
 
-        outs = cv2.findContours(
-            (bitmap * 255).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
-        )
-        if len(outs) == 3:
-            img, contours, _ = outs[0], outs[1], outs[2]
-        elif len(outs) == 2:
-            contours, _ = outs[0], outs[1]
-
-        num_contours = min(len(contours), self.max_candidates)
-
         boxes = []
         scores = []
-        for index in range(num_contours):
-            contour = contours[index]
+        for contour in self._find_contours(bitmap, max_candidates):
             points, sside = self.get_mini_boxes(contour)
             if sside < self.min_size:
                 continue
@@ -494,6 +493,7 @@ class DBPostProcess:
         thresh: Union[float, None] = None,
         box_thresh: Union[float, None] = None,
         unclip_ratio: Union[float, None] = None,
+        max_candidates: Union[int, None] = None,
     ):
         """apply"""
         boxes, scores = [], []
@@ -504,6 +504,7 @@ class DBPostProcess:
                 thresh or self.thresh,
                 box_thresh or self.box_thresh,
                 unclip_ratio or self.unclip_ratio,
+                max_candidates,
             )
             boxes.append(box)
             scores.append(score)
@@ -516,6 +517,7 @@ class DBPostProcess:
         thresh,
         box_thresh,
         unclip_ratio,
+        max_candidates=None,
     ):
         pred = pred[0, :, :]
         segmentation = pred > thresh
@@ -530,11 +532,11 @@ class DBPostProcess:
             mask = segmentation
         if self.box_type == "poly":
             boxes, scores = self.polygons_from_bitmap(
-                pred, mask, src_w, src_h, box_thresh, unclip_ratio
+                pred, mask, src_w, src_h, box_thresh, unclip_ratio, max_candidates
             )
         elif self.box_type == "quad":
             boxes, scores = self.boxes_from_bitmap(
-                pred, mask, src_w, src_h, box_thresh, unclip_ratio
+                pred, mask, src_w, src_h, box_thresh, unclip_ratio, max_candidates
             )
         else:
             raise ValueError("box_type can only be one of ['quad', 'poly']")

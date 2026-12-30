@@ -406,6 +406,13 @@ Relevant methods, parameters, and explanations are as follows:
 <td>None</td>
 </tr>
 <tr>
+<td><code>max_candidates</code></td>
+<td>Maximum number of candidate contours processed per image by DB post-processing</td>
+<td><code>int/None</code></td>
+<td>For dense text, increase the limit, for example with <code>max_candidates=3000</code>. Set it to <code>None</code> to use the model's configured limit.</td>
+<td>None</td>
+</tr>
+<tr>
 <td><code>unclip_ratio</code></td>
 <td>Expansion ratio for text regions using the Vatti clipping algorithm</td>
 <td><code>float/None</code></td>

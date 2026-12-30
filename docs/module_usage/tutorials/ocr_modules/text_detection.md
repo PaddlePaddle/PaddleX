@@ -405,6 +405,13 @@ for res in output:
 <td>None</td>
 </tr>
 <tr>
+<td><code>max_candidates</code></td>
+<td>DB 后处理时每张图像最多处理的候选轮廓数</td>
+<td><code>int/None</code></td>
+<td>密集文本图像可适当调大该值，例如 <code>max_candidates=3000</code>。设为 <code>None</code> 时使用模型配置中的上限。</td>
+<td>None</td>
+</tr>
+<tr>
 <td><code>unclip_ratio</code></td>
 <td>Vatti clipping算法的扩张系数，使用该方法对文字区域进行扩张 </td>
 <td><code>float/None</code></td>
