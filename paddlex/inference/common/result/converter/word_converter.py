@@ -547,7 +547,7 @@ def _write_block(
 
     # --- table ---
     elif label == "table" and content:
-        if "<table" in content:
+        if re.search(r"<table(?:\s|/?>)", content):
             rows = _parse_html_table(content)
         else:
             # Plain-text table: wrap each cell string as a single text segment
