@@ -1,0 +1,95 @@
+{
+  "space": "https://aistudio.baidu.com/modelsdetail/56907/space",
+  "revision": "c826478097a61ff1be9594172063652cd0726bad",
+  "inference_list_sha256": "2582f794edd06cf535c6db9274e62a68b99ab2e1a72766ee29089c7f0e1f3f2e",
+  "models": {
+    "MambaVision_T": {
+      "weight_file": "mambavision_tiny_1k.pdparams",
+      "sha256": "fcca1f7ea10bf6e334da34355c9f1f6217b846db1abc726c70b751aefb52293c",
+      "size_bytes": 127209304,
+      "batch_size": 32,
+      "resolution": 224,
+      "training_list_sha256": "8a7aa161476c0295a1d07a90af3caa98c1ed0d0ef3f3573f6ea86f497e6b26c6"
+    },
+    "MambaVision_T2": {
+      "weight_file": "mambavision_tiny2_1k.pdparams",
+      "sha256": "d6c7281b3c40c188ae686dccce19c45a5b7cb00d4ee7d208e6840d94e614dc39",
+      "size_bytes": 140451710,
+      "batch_size": 24,
+      "resolution": 224,
+      "training_list_sha256": "dd9d406a214e355d7c989322f10a221dd2c91b4587f2dab5572e1bfe6f8ad50e"
+    },
+    "MambaVision_S": {
+      "weight_file": "mambavision_small_1k.pdparams",
+      "sha256": "14748c6c2328242a398c1d802c50ee1626c9aa5be1f3255355e4febd53a9f208",
+      "size_bytes": 200602993,
+      "batch_size": 20,
+      "resolution": 224,
+      "training_list_sha256": "94d26f94cb9b5e4171b72d117be406f2ff8db527264343afa2cd82a2dac91925"
+    },
+    "MambaVision_B": {
+      "weight_file": "mambavision_base_1k.pdparams",
+      "sha256": "1dd9377c2b35b582bdc9d6979bc115da0317483033397d4622090a4f7b31eeb8",
+      "size_bytes": 390793681,
+      "batch_size": 12,
+      "resolution": 224,
+      "training_list_sha256": "aeb30eb8c6cae2cada09f581d53a37aec4538c2b361a5e1d8e29e14a35098fac"
+    },
+    "MambaVision_B_21K": {
+      "weight_file": "mambavision_base_21k.pdparams",
+      "sha256": "49dbf0e067ae70cd5bcda3da83675d2eb7a672fecda93194689702ff377662e0",
+      "size_bytes": 390793681,
+      "batch_size": 8,
+      "resolution": 224,
+      "training_list_sha256": "dad059055eeb640d082bda0b82348374c348e4b0811a8a3c28f2a7935f1ac532"
+    },
+    "MambaVision_L": {
+      "weight_file": "mambavision_large_1k.pdparams",
+      "sha256": "1448379ed9678d8f490ab7a0af50da00a1e0b92d3bcf4477c571d8ea151ed6ed",
+      "size_bytes": 911911454,
+      "batch_size": 6,
+      "resolution": 224,
+      "training_list_sha256": "9aad6ef78e74dcf58fcb059a789a86209b77b281b210d1430d1c92cebbfea56c"
+    },
+    "MambaVision_L_21K": {
+      "weight_file": "mambavision_large_21k.pdparams",
+      "sha256": "8e0f0f2b9f4941814d65fbf9b0fa78505a09dc9718abee12774dc50f90c0c029",
+      "size_bytes": 911911454,
+      "batch_size": 3,
+      "resolution": 224,
+      "training_list_sha256": "66303dd3d24777bb3d6507a420c93e210105ff63ab548009ce25823fba21f57a"
+    },
+    "MambaVision_L2": {
+      "weight_file": "mambavision_large2_1k.pdparams",
+      "sha256": "ca1a9c47882dc43191df007a8016d8586137f5621c60a915943bae2469bb0cb8",
+      "size_bytes": 966288969,
+      "batch_size": 5,
+      "resolution": 224,
+      "training_list_sha256": "6677ef55bff8325424ffd11df8824bee54670b20f68236a9496d1f571adaf18a"
+    },
+    "MambaVision_L2_512_21K": {
+      "weight_file": "mambavision_L2_21k_240m_512.pdparams",
+      "sha256": "8c55870a42f2e08236e50a27dcae42fd31cf878dbbe89598c7c707cad7ffa843",
+      "size_bytes": 966288969,
+      "batch_size": 2,
+      "resolution": 512,
+      "training_list_sha256": "e8fa13f67cc9de01d8ecd2da645e749941db1a1e5171b311af2252c422672af1"
+    },
+    "MambaVision_L3_256_21K": {
+      "weight_file": "mambavision_L3_21k_740m_256.pdparams",
+      "sha256": "6e8df2b7b781732ff116a296b1efb0e57008e8c547e0f8e2c142fc66fb2ebc42",
+      "size_bytes": 2958380014,
+      "batch_size": 2,
+      "resolution": 256,
+      "training_list_sha256": "e8fa13f67cc9de01d8ecd2da645e749941db1a1e5171b311af2252c422672af1"
+    },
+    "MambaVision_L3_512_21K": {
+      "weight_file": "mambavision_L3_21k_740m_512.pdparams",
+      "sha256": "3a5df64acaf4c8e43a36d23a153f547477b0bd43c504375d701a7f99ac26d7a3",
+      "size_bytes": 2958380014,
+      "batch_size": 2,
+      "resolution": 512,
+      "training_list_sha256": "e8fa13f67cc9de01d8ecd2da645e749941db1a1e5171b311af2252c422672af1"
+    }
+  }
+}

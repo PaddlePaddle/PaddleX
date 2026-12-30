@@ -270,11 +270,11 @@ indicating that no pretrained model to be used."
             shuffle (bool): whether or not to shuffle the data
         """
         assert isinstance(shuffle, bool), "shuffle should be a bool"
-        _cfg = [
-            f"DataLoader.Train.loader.shuffle={shuffle}",
-            f"DataLoader.Eval.loader.shuffle={shuffle}",
-        ]
-        self.update(_cfg)
+        # PaddleClas reads shuffle from the batch sampler, not the loader.
+        for mode in ("Train", "Eval"):
+            sampler = self.DataLoader[mode].get("sampler") or {}
+            section = "sampler" if "shuffle" in sampler else "loader"
+            self.update([f"DataLoader.{mode}.{section}.shuffle={shuffle}"])
 
     def update_dali(self, dali: bool):
         """enable DALI setting of train and eval dataloader
@@ -392,7 +392,9 @@ indicating that no pretrained model to be used."
         Args:
             device (str): the running device to set
         """
-        log_ranks = device.split(":")[1]
+        # The launcher remaps physical device IDs to consecutive local ranks.
+        count = len(device.partition(":")[2].split(","))
+        log_ranks = ",".join(str(rank) for rank in range(count))
         self.update([f'Global.log_ranks="{log_ranks}"'])
 
     def update_print_mem_info(self, print_mem_info: bool):
