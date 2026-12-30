@@ -16,6 +16,7 @@
 """Exercise the actual worker shell and selection without installing Paddle."""
 
 import os
+import re
 import runpy
 import subprocess
 from pathlib import Path
@@ -42,8 +43,20 @@ run_command() {
     echo "PREDICT $2 $CUDA_VISIBLE_DEVICES $FIRST_ID"
     if [[ "$FAIL" == "$2" ]]; then exit 17; fi
 }
+function run_models(){
+    config_files=$1
+    for config_path in $config_files;do
+        model_name=$config_path
+        if [[ $model_name == PP-YOLOE_plus-* ]];then
+            epochs_iters=5
+        elif [[ $model_name == SOLOv2 ]];then
+            epochs_iters=10
+        fi
+        echo "EPOCHS $module_name $model_name -o Train.epochs_iters=${epochs_iters}"
+        train
+    done
+}
 train() {
-    model_name=Example
     mode=train
     device_info=$(get_device_list)
     if [[ $TEST_RANGE == inference ]]; then
@@ -80,10 +93,12 @@ IFS=$' '
 black_list_file=black_list.txt
 echo "SOURCE ${PADDLE_PDX_MODEL_SOURCE:-unset}"
 for name in $MODULES; do
-    lines=("$name")
+    lines=("$name" "${EPOCHS:-2}")
     line_num=0
     module_name=$(func_parser_value "${lines[line_num]}")
-    train
+    line_num=1
+    epochs_iters=$(func_parser_value "${lines[line_num]}")
+    run_models "${MODELS:-Example}"
 done
 if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then
     exit 0
@@ -150,7 +165,7 @@ def test_workers(tmp_path, monkeypatch, fail):
     assert p.stdout.count("INSTALL") == 1
     assert p.stdout.count("SUITES --install -y") == 1
     if not fail:
-        assert p.stdout.count("|SOURCE unset") == 2
+        assert p.stdout.count("|SOURCE bos") == 2
         assert sorted(
             line
             for line in p.stdout.splitlines()
@@ -191,8 +206,63 @@ def test_empty_worker_fails(tmp_path, monkeypatch, modules, pipelines):
     ],
 )
 def test_keep_serial_driver(tmp_path, monkeypatch, pr, scope, devices):
-    assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == DRIVER
+    expected = DRIVER if scope else ADAPTER["isolate_model_epochs"](DRIVER)
+    assert configure(tmp_path, monkeypatch, pr, scope, devices).read_text() == expected
     assert not (tmp_path / "ci/gpu_suite.sh").exists()
+
+
+@pytest.mark.parametrize(
+    "pr,paths,default",
+    [
+        ("", [], 2),  # manual and nightly
+        ("1", ["paddlex/modules/base/trainer.py"], 3),  # distributed
+        ("1", ["tools/prepare_gpu_ci.py"], 2),  # parallel
+    ],
+)
+def test_model_epoch_overrides(tmp_path, monkeypatch, pr, paths, default):
+    models = "PicoDet-S PP-YOLOE_plus-S RT-DETR-L YOLOX-T SOLOv2 Other"
+    monkeypatch.setenv("MODELS", models)
+    monkeypatch.setenv("EPOCHS", str(default))
+    result = run_workers(
+        tmp_path,
+        monkeypatch,
+        "",
+        "object_detection image_classification",
+        "OCR",
+        pr=pr,
+        paths=paths,
+    )
+    assert result.returncode == 0, result.stdout
+    epochs = re.findall(
+        r"^(?:GPU[01]\|)?EPOCHS object_detection (\S+) -o Train\.epochs_iters=(\d+)$",
+        result.stdout,
+        re.MULTILINE,
+    )
+    assert epochs == list(
+        zip(
+            models.split(),
+            [str(default), "5", str(default), str(default), "10", str(default)],
+        )
+    )
+
+
+def test_epoch_adapter_rejects_drift():
+    isolate = ADAPTER["isolate_model_epochs"]
+    fixed = isolate(DRIVER)
+    assert isolate(fixed) == fixed
+    loop = "    for config_path in $config_files;do"
+    option = "-o Train.epochs_iters=${epochs_iters}"
+    for script in (
+        DRIVER.replace(loop, ""),
+        DRIVER + loop + "\n",
+        DRIVER.replace(loop, "") + loop + "\n",
+        DRIVER.replace("Train.epochs_iters", "Train.steps"),
+        DRIVER.replace(option, "") + option,
+        DRIVER.replace("epochs_iters=$(func_parser_value", "steps=$(func_parser_value"),
+        DRIVER.replace(loop, "    module_epochs_iters=3\n" + loop),
+    ):
+        with pytest.raises(ValueError, match="Unexpected PaddleTest epoch setup"):
+            isolate(script)
 
 
 @pytest.mark.parametrize("scope", ["", "pipeline", "inference"])
@@ -273,6 +343,44 @@ def test_prediction_setup_drift(tmp_path, marker):
         ADAPTER["prepare_parallel"](
             DRIVER.replace(marker, "changed"), tmp_path, "pipeline"
         )
+
+
+@pytest.mark.parametrize("baked", [True, False])
+def test_training_setup(tmp_path, monkeypatch, baked):
+    if baked:
+        monkeypatch.setenv("PDX_CI_BAKED_SUITES", "1")
+    else:
+        monkeypatch.delenv("PDX_CI_BAKED_SUITES", raising=False)
+    monkeypatch.delenv("PADDLE_PDX_MODEL_SOURCE", raising=False)
+    result = run_workers(
+        tmp_path, monkeypatch, "", "image_classification text_detection", "OCR"
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("INSTALL install --no-deps -e .[base]" in result.stdout) == baked
+    assert ("SUITES --install -y" in result.stdout) != baked
+    assert "--check_env" in result.stdout
+    assert "SOURCE bos" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "marker", ["[base]", "eval ${install_deps_cmd}", "--check_env", "pip freeze"]
+)
+def test_baked_setup_rejects_drift(marker):
+    with pytest.raises(ValueError, match="suite installation"):
+        ADAPTER["prepare_environment"](
+            DRIVER.replace(marker, "changed"), baked=True, cached=False
+        )
+
+
+def test_cached_dataset_command_preserves_arguments():
+    prepare = ADAPTER["prepare_environment"]
+    cmd = "python ${BASE_PATH}/tools.py --download_dataset --config_path test --dataset_url url"
+    assert prepare(cmd, baked=False, cached=True) == cmd.replace(
+        "${BASE_PATH}/tools.py", "tools/gpu_ci_cache.py"
+    )
+    assert prepare(cmd, baked=False, cached=False) == cmd
+    with pytest.raises(ValueError, match="dataset downloader"):
+        prepare(cmd + cmd, baked=False, cached=True)
 
 
 def test_reject_prediction_driver_drift(tmp_path):
@@ -402,6 +510,7 @@ def test_selected_driver(tmp_path, monkeypatch, scope, paths, phases):
     assert "PIPE OCR" not in result.stdout
     if not scope:
         assert f"TRAIN {TABLE}  0,1" in result.stdout
+        assert f"EPOCHS {TABLE} Example -o Train.epochs_iters=2" in result.stdout
     cases = {"pipeline/" + name for name in TABLE_CASES}
     cases.update(f"{TABLE}/Example/{phase}" for phase in phases - {"dataset"})
     if "dataset" in phases:
@@ -449,10 +558,195 @@ def test_union_of_modules_and_consumers():
 @pytest.mark.parametrize(
     "path",
     [
-        "paddlex/inference/models/image_classification/modeling/hgnetv2.py",
         "paddlex/inference/models/common/ops.py",
         "paddlex/inference/models/new_module/predictor.py",
-        "tests/models/test_other_module.py",
+        "paddlex/inference/utils/official_models.py",
+        "paddlex/modules/base/utils/pdparams2safetensors/inference_meta.py",
+        "deploy/new_tool.py",
+    ],
+)
+def test_representative_cases_are_additive(path):
+    expected = {"text_recognition", "ts_classification"}
+    pipelines = {"OCR", "image_classification", "PP-StructureV3"}
+    select = ADAPTER["select_cases"]
+    assert select([path], "inference") == (expected, pipelines, set())
+    for paths in ([TABLE_MODEL, path], [path, TABLE_MODEL]):
+        assert select(paths, "inference") == (
+            expected | {TABLE},
+            pipelines | TABLE_CASES,
+            set(),
+        )
+    assert select([TABLE_TRAIN, path], "") is None
+
+
+def test_flat_tests_do_not_widen_coverage():
+    select = ADAPTER["select_cases"]
+    for scope, source in [
+        ("inference", TABLE_MODEL),
+        ("pipeline", TABLE_PIPELINE),
+        ("", TABLE_TRAIN),
+    ]:
+        assert select(
+            [source, "tests/models/test_new.py", "tests/test_extra.py"], scope
+        ) == select([source], scope)
+
+
+def test_shared_detection_predictors():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        ["paddlex/inference/models/object_detection/processors.py"], "inference"
+    )
+    assert modules == {"object_detection", "layout_detection", "instance_segmentation"}
+    assert {
+        "small_object_detection",
+        "instance_segmentation",
+        "table_recognition",
+        "PP-StructureV3",
+    } <= pipelines
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "base.py",
+        "_parallel.py",
+        "__init__.py",
+        "components/common/crop_image_regions.py",
+        "components/faisser.py",
+    ],
+)
+def test_shared_pipeline_code_keeps_entire_catalog(relative):
+    path = "paddlex/inference/pipelines/" + relative
+    select = ADAPTER["select_cases"]
+    assert select([path], "pipeline") is None
+    assert select([TABLE_PIPELINE, path], "pipeline") is None
+    assert select([path, TABLE_MODEL], "inference") is None
+
+
+def test_shared_pipeline_driver_includes_future_cases(tmp_path, monkeypatch):
+    cases = {"PP-StructureV3", "OCR", "image_classification", "ts_forecast", "future"}
+    result = run_workers(
+        tmp_path,
+        monkeypatch,
+        "pipeline",
+        "text_recognition",
+        " ".join(sorted(cases)),
+        paths=["paddlex/inference/pipelines/base.py"],
+    )
+    assert result.returncode == 0, result.stdout
+    assert sorted(re.findall(r"GPU[01]\|PIPE (\S+)", result.stdout)) == sorted(cases)
+    assert "|TRAIN " not in result.stdout and "|PREDICT " not in result.stdout
+
+
+def test_shared_document_model_consumers():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        ["paddlex/inference/models/doc_vlm/modeling/GOT_ocr_2_0.py"], "inference"
+    )
+    assert modules == {TABLE, "text_recognition", "ts_classification"}
+    assert pipelines == TABLE_CASES | {
+        "formula_recognition",
+        "OCR",
+        "image_classification",
+    }
+
+
+def test_shared_translation_result_consumers():
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        ["paddlex/inference/pipelines/pp_doctranslation/result.py"], "pipeline"
+    )
+    assert not modules
+    assert pipelines == TABLE_CASES | {"OCR", "image_classification"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "setup.py",
+        "paddlex/version.py",
+        "paddlex/utils/result_saver.py",
+        "paddlex/utils/flags.py",
+    ],
+)
+def test_training_smoke_keeps_consumers(path):
+    modules, pipelines, _ = ADAPTER["select_cases"]([path], "")
+    assert modules == {"text_recognition", "ts_classification"}
+    assert {
+        "OCR",
+        "image_classification",
+        "ts_classification",
+        "PP-StructureV3",
+    } <= pipelines
+    assert ADAPTER["select_cases"](["setup.py", TABLE_MODEL], "") is None
+
+
+@pytest.mark.parametrize(
+    "relative,expected",
+    [
+        ("common/reader/video_reader.py", {"video_classification"}),
+        ("common/batch_sampler/det_3d_batch_sampler.py", {"3d_bev_detection"}),
+        (
+            "common/result/base_ts_result.py",
+            {"ts_forecast", "ts_classification", "ts_anomaly_detection"},
+        ),
+        (
+            "utils/io/readers.py",
+            {"video_classification", "ts_classification", "3d_bev_detection"},
+        ),
+    ],
+)
+def test_shared_input_keeps_specialized_consumers(relative, expected):
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        [TABLE_MODEL, f"paddlex/inference/{relative}"], "inference"
+    )
+    assert modules == {TABLE, "text_recognition", "ts_classification"}
+    assert expected | TABLE_CASES <= pipelines
+
+
+@pytest.mark.parametrize(
+    "name", ["pedestrian_attribute_recognition", "vehicle_attribute_recognition"]
+)
+def test_attribute_config_only_runs_its_own_pipeline(name):
+    modules, pipelines, _ = ADAPTER["select_cases"](
+        [f"paddlex/configs/pipelines/{name}.yaml"], "pipeline"
+    )
+    assert not modules
+    assert pipelines == {name, "PP-StructureV3"}
+
+
+def test_mixed_document_pipeline_configs():
+    select = ADAPTER["select_cases"]
+    config = "paddlex/configs/pipelines/"
+    paths = [config + "PP-StructureV3.yaml", config + "table_recognition.yaml"]
+    assert select(paths, "pipeline") == (set(), TABLE_CASES, set())
+    paths = [config + "doc_preprocessor.yaml", config + "image_classification.yaml"]
+    expected = TABLE_CASES | {
+        "image_classification",
+        "OCR",
+        "seal_recognition",
+        "formula_recognition",
+    }
+    assert select(paths, "pipeline") == (set(), expected, set())
+    model = "paddlex/inference/models/semantic_segmentation/predictor.py"
+    modules, pipelines, _ = select([*paths, model], "inference")
+    assert modules == {"semantic_segmentation"}
+    assert pipelines == expected | modules
+
+
+def test_unknown_pipeline_and_mixed_domains():
+    select = ADAPTER["select_cases"]
+    paths = [TABLE_PIPELINE, "paddlex/inference/pipelines/new/pipeline.py"]
+    assert select(paths, "pipeline") == (
+        set(),
+        TABLE_CASES | {"image_classification", "OCR"},
+        set(),
+    )
+    assert select([], "inference") is None
+    assert select(["paddlex/configs/pipelines/not_in_suite.yaml"], "pipeline") is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "paddlex/inference/models/image_classification/modeling/hgnetv2.py",
         "tools/prepare_gpu_ci.py",
         "setup.py",
         "paddlex/repo_apis/base/runner.py",
@@ -462,7 +756,8 @@ def test_union_of_modules_and_consumers():
 )
 def test_mixed_or_shared_paths_do_not_narrow(path):
     assert ADAPTER["select_cases"]([TABLE_MODEL, path], "inference") is None
-    assert ADAPTER["select_cases"]([TABLE_TRAIN, path], "") is None
+    if path != "setup.py":
+        assert ADAPTER["select_cases"]([TABLE_TRAIN, path], "") is None
 
 
 @pytest.mark.parametrize(
@@ -475,7 +770,7 @@ def test_mixed_or_shared_paths_do_not_narrow(path):
 )
 def test_manual_or_missing_catalog_uses_full_driver(tmp_path, monkeypatch, pr, paths):
     driver = configure(tmp_path, monkeypatch, pr=pr, paths=paths)
-    assert driver.read_text() == DRIVER
+    assert driver.read_text() == ADAPTER["isolate_model_epochs"](DRIVER)
     assert not (driver.parent / "gpu_expected").exists()
 
 
@@ -491,4 +786,165 @@ def test_empty_predictions_or_changed_driver(tmp_path):
     with pytest.raises(ValueError, match="Unexpected PaddleTest"):
         ADAPTER["restrict_cases"](
             DRIVER.replace("check_pipeline", "other"), tmp_path, "inference", selection
+        )
+
+
+@pytest.mark.parametrize("phase", ["Train", "Evaluate", "Predict", "Export", "All"])
+def test_training_manifest_respects_blocked_phases(tmp_path, phase):
+    (tmp_path / "pr_list.txt").write_text(
+        "".join(
+            f"config_path:paddlex/configs/modules/{TABLE}/{name}.yaml\n"
+            for name in ("A", "B")
+        )
+    )
+    (tmp_path / "black_list.txt").write_text(f"{phase}:A\n")
+    selection = ADAPTER["select_cases"]([TABLE_TRAIN], "")
+    ADAPTER["restrict_cases"](DRIVER, tmp_path, "", selection)
+    actual = set((tmp_path / "gpu_expected").read_text().splitlines())
+    expected = {f"pipeline/{p}" for p in TABLE_CASES} | {f"{TABLE}/dataset"}
+    phases = {"train", "evaluate", "predict", "export"}
+    expected.update(f"{TABLE}/B/{item}" for item in phases)
+    if phase != "All":
+        expected.update(f"{TABLE}/A/{item}" for item in phases - {phase.lower()})
+    assert actual == expected
+
+
+def test_one_module_without_training_keeps_full_suite(tmp_path):
+    (tmp_path / "pr_list.txt").write_text(
+        f"config_path:paddlex/configs/modules/{TABLE}/Example.yaml\n"
+        "config_path:paddlex/configs/modules/text_recognition/Other.yaml\n"
+    )
+    (tmp_path / "black_list.txt").write_text("Train:Example\n")
+    selection = ADAPTER["select_cases"](
+        [TABLE_TRAIN, "paddlex/modules/text_recognition/trainer.py"], ""
+    )
+    assert ADAPTER["restrict_cases"](DRIVER, tmp_path, "", selection) == DRIVER
+    assert not (tmp_path / "gpu_expected").exists()
+
+
+def test_install_smoke_missing_catalog_falls_back_to_parallel(tmp_path, monkeypatch):
+    driver = configure(tmp_path, monkeypatch, paths=["setup.py"])
+    assert not (driver.parent / "gpu_expected").exists()
+    assert "parallel_gpu_ci.sh" in driver.read_text()
+
+
+# Keep the same preparation and phase boundaries as the upstream driver.
+# A successful tail must read the dataset list and weights left by training.
+HYBRID_DRIVER = (
+    DRIVER[: DRIVER.index("get_device_list()")]
+    + r"""
+func_parser_value() { echo "$1"; }
+get_device_list() {
+    if [[ $mode == predict || $suite_name == PaddleTS ]]; then echo gpu:0
+    else echo gpu:$DEVICE_ID; fi
+}
+prepare_dataset() {
+    train_data_file="$BASE_PATH/$module_name.txt"
+    check_dataset_cmd=dataset
+    run_command ${check_dataset_cmd} ${module_name}
+    touch "$train_data_file"
+}
+run_command() {
+    echo "CASE $1 $module_name $model_name $device_info"
+    [[ $FAIL != "$1" ]] || exit 17
+}
+run_models() {
+    for model_name in SLANet Other; do
+        model_output_path=${MODULE_OUTPUT_PATH}/${module_name}_output/${model_name}
+        for mode in train evaluate export predict; do
+            [[ $FAIL == missing && $mode == evaluate ]] && continue
+            device_info=$(get_device_list)
+            [[ -f "$train_data_file" ]] || exit 18
+            if [[ $mode == train ]]; then
+                mkdir -p "$model_output_path" && touch "$model_output_path/best" || exit 19
+            fi
+            [[ -f "$model_output_path/best" ]] || exit 20
+            run_mode_cmd=$mode
+            run_command ${run_mode_cmd} ${module_name}
+        done
+        if [[ ! -z $check_flag ]];then exit 21; fi
+        echo "CHECK $model_name"
+        rm "$model_output_path/best" || exit 22
+    done
+}
+prepare_and_run() {
+    if [[ -z $TEST_RANGE ]]; then
+            prepare_dataset
+    fi
+    run_models
+}
+check_pipeline() { echo "PIPE $1"; }
+IFS=$' '
+black_list_file=black_list.txt
+for name in $MODULES; do
+    lines=("$name")
+    line_num=0
+    module_name=$(func_parser_value "${lines[line_num]}")
+    if [[ $module_name == ts_* ]]; then suite_name=PaddleTS; else suite_name=PaddleOCR; fi
+    prepare_and_run
+done
+if [[ $LOCAL_RUN_WO_PIPLINE == 1 ]];then exit 0; fi
+for pipeline_name in $PIPELINES; do
+    check_pipeline $pipeline_name "" "" $input
+done
+"""
+)
+
+
+@pytest.mark.parametrize("fail", ["", "train", "missing", "predict"])
+def test_distributed_barrier(tmp_path, fail):
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    (tmp_path / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+    (ci / "black_list.txt").write_text("")
+    modules = [TABLE, "ts_classification"]
+    (ci / "pr_list.txt").write_text(
+        "".join(
+            f"config_path:paddlex/configs/modules/{module}/{name}.yaml\n"
+            for module in modules
+            for name in ("SLANet", "Other")
+        )
+    )
+    paths = [TABLE_TRAIN, "paddlex/modules/ts_classification/trainer.py"]
+    selection = ADAPTER["select_cases"](paths, "")
+    script = ADAPTER["prepare_training"](HYBRID_DRIVER, ci, paths, selection)
+    p = subprocess.run(
+        ["bash"],
+        input=script,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=dict(
+            os.environ,
+            MODULES=" ".join(modules),
+            PIPELINES=" ".join(selection[1]),
+            TEST_RANGE="",
+            DEVICE_ID="0,1",
+            FAIL=fail,
+        ),
+    )
+    if fail in ("train", "missing"):
+        assert p.returncode == (17 if fail == "train" else 1), p.stdout
+        assert (
+            "DDP exit " in p.stdout
+            and "GPU0|" not in p.stdout
+            and "GPU1|" not in p.stdout
+        )
+        if fail == "missing":
+            assert "ERROR: incomplete distributed training barrier" in p.stdout
+        return
+    assert p.returncode == (17 if fail else 0), p.stdout
+    before, after = p.stdout.split("DDP exit 0")
+    assert "GPU0|" not in before and "GPU1|" not in before
+    assert f"DDP|CASE train {TABLE} SLANet gpu:0,1" in before
+    assert f"DDP|CASE evaluate {TABLE} SLANet gpu:0,1" in before
+    assert "|CHECK " not in before
+    if not fail:
+        assert after.count("|CHECK ") == 4
+        assert re.search(r"GPU([01])\|CASE train ts_classification Other gpu:\1", after)
+        assert "CASE predict ts_classification Other gpu:0" in after
+        assert (
+            sorted((ci / "gpu_completed").read_text().splitlines())
+            == (ci / "gpu_expected").read_text().splitlines()
         )

@@ -921,7 +921,6 @@ class PretrainedModel(
         cls: Type[PretrainedModel],
         pretrained_model_name_or_path: str,
         from_hf_hub: bool = False,
-        from_aistudio: bool = False,
         cache_dir: str | None = None,
         subfolder: Optional[str] = "",
         config: PretrainedConfig = None,
@@ -1151,7 +1150,6 @@ class PretrainedModel(
                     [resource_file_url],
                     subfolder,
                     cache_dir=cache_dir,
-                    from_aistudio=from_aistudio,
                     from_hf_hub=from_hf_hub,
                 )
             else:
@@ -1181,7 +1179,6 @@ class PretrainedModel(
                     filenames,
                     subfolder,
                     cache_dir=cache_dir,
-                    from_aistudio=from_aistudio,
                     from_hf_hub=from_hf_hub,
                 )
                 if resolved_archive_file is None:
@@ -1214,7 +1211,6 @@ class PretrainedModel(
             resolved_sharded_files, sharded_metadata = get_checkpoint_shard_files(
                 pretrained_model_name_or_path,
                 resolved_archive_file,
-                from_aistudio=from_aistudio,
                 from_hf_hub=from_hf_hub,
                 cache_dir=cache_dir,
                 subfolder=subfolder,
@@ -1720,7 +1716,7 @@ class PretrainedModel(
         ignore_mismatched_sizes = kwargs.pop("ignore_mismatched_sizes", False)
         dtype = kwargs.pop("dtype", None)
         from_hf_hub = kwargs.pop("from_hf_hub", False)
-        from_aistudio = kwargs.pop("from_aistudio", False)
+        kwargs.pop("from_aistudio", None)  # Ignore the retired source option.
         subfolder = kwargs.pop("subfolder", None)
         if subfolder is None:
             subfolder = ""
@@ -1765,14 +1761,11 @@ class PretrainedModel(
                     config_path,
                     cache_dir=cache_dir,
                     from_hf_hub=from_hf_hub,
-                    from_aistudio=from_aistudio,
                     subfolder=subfolder,
                     return_unused_kwargs=True,
                     **kwargs,
                 )
             )
-        if "from_aistudio" in model_kwargs:
-            model_kwargs.pop("from_aistudio")
 
         if dtype is None:
             dtype = config.dtype
@@ -1794,7 +1787,6 @@ class PretrainedModel(
                 cache_dir=cache_dir,
                 subfolder=subfolder,
                 from_hf_hub=from_hf_hub,
-                from_aistudio=from_aistudio,
                 config=config,
                 convert_from_torch=False,
                 use_safetensors=use_safetensors,
@@ -1929,7 +1921,6 @@ class PretrainedModel(
                     cache_dir=cache_dir,
                     force_download=force_download,
                     from_hf_hub=from_hf_hub,
-                    from_aistudio=from_aistudio,
                     subfolder=subfolder,
                     **kwargs,
                 )

@@ -39,6 +39,10 @@ SCHEMA_TEST = "tests/inference/serving/test_schema_options.py"
 WORD = "paddlex/inference/common/result/converter/word_converter.py"
 WORD_TEST = "tests/common/test_word_formula.py"
 CI_TEST = "tests/test_gpu_ci_scope.py"
+METADATA = "paddlex/modules/base/utils/pdparams2safetensors/inference_meta.py"
+NIGHTLY = ".github/workflows/nightly_gpu.yml"
+NIGHTLY_STATUS = ".github/workflows/nightly_gpu_status.yml"
+NIGHTLY_TEST = "tests/test_nightly_gpu.py"
 
 
 def write_files(root, files):
@@ -143,9 +147,10 @@ def test_path_selection_matches_checkout(tmp_path, paths):
             ],
             "pipeline",
         ),
-        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], ""),
+        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], "pipeline"),
         ([CI_TEST, PIPELINE], ""),
         (["paddlex/configs/pipelines/OCR.yaml"], "pipeline"),
+        (["paddlex/utils/pipeline_arguments.py"], "pipeline"),
         (["tests/inference/pipelines/test_ocr.py"], "pipeline"),
         (["tests/models/test_image_unwarping.py"], "inference"),
         ([MODEL, "tests/models/test_image_unwarping.py"], "inference"),
@@ -165,14 +170,14 @@ def test_path_selection_matches_checkout(tmp_path, paths):
         ),
         ([PIPELINE, MODEL], "inference"),
         ([MODEL, "tests/pipelines/test_ocr.py", TRAIN], ""),
-        ([PIPELINE, "tests/unknown/test_feature.py"], ""),
-        ([MODEL, "paddlex/inference/utils/official_models.py"], ""),
-        (["tests/models/test_official_models.py"], ""),
+        ([PIPELINE, "tests/unknown/test_feature.py"], "pipeline"),
+        ([MODEL, "paddlex/inference/utils/official_models.py"], "inference"),
+        (["tests/models/test_official_models.py"], "inference"),
         ([PIPELINE, "paddlex/utils/deps.py"], ""),
-        (["paddlex/inference/models/runners/paddle_static/runner.py"], ""),
+        (["paddlex/inference/models/runners/paddle_static/runner.py"], "inference"),
         ([".github/workflows/gpu_v100_ci.yml"], ""),
         (["requirements.txt"], ""),
-        (["paddlex/inference/pipelines_extra/file.py"], ""),
+        (["paddlex/inference/pipelines_extra/file.py"], "inference"),
         ([], ""),
     ],
 )
@@ -191,13 +196,40 @@ def test_deleted_model(tmp_path):
 def test_manual_regression(tmp_path):
     result = run_scope(tmp_path, ["README.md"], event="workflow_dispatch")
     assert result["TEST_RANGE"] == ""
+    assert result["PROFILE"] == "cold"
     assert result["GPU"] == "true" and result["SUITE"] == "all"
+
+
+@pytest.mark.parametrize(
+    "paths, profile",
+    [
+        ([TRAIN], "training"),
+        (["tools/run_ocr_gpu_ci.py"], "training"),
+        ([PIPELINE], "paddle"),
+        ([MODEL], "paddle"),
+        ([TRAIN, "setup.py"], "cold"),
+        (["paddlex/repo_manager/meta.py"], "cold"),
+        (["paddlex/repo_apis/PaddleClas_api/runner.py"], "cold"),
+        (["paddlex/ops/voxelize/voxelize.cc"], "cold"),
+        (["paddlex/utils/download.py"], "cold"),
+        (["paddlex/utils/env.py"], "cold"),
+        (["paddlex/utils/flags.py"], "cold"),
+        (["paddlex/utils/import_guard.py"], "cold"),
+        (["paddlex/configs/modules/ts_forecast/DLinear.yaml"], "cold"),
+        ([MODEL, "deploy/requirements-gpu.txt"], "cold"),
+        (["paddlex/inference/utils/official_models.py"], "cold"),
+        ([], "cold"),
+    ],
+)
+def test_environment_profile(tmp_path, paths, profile):
+    assert select_paths(tmp_path, paths)["PROFILE"] == profile
 
 
 def test_unusual_paths(tmp_path):
     paths = ["docs/guide.md", "mkdocs.yml", "tests/models/test a\nTEST_RANGE=.py"]
     assert run_scope(tmp_path, paths) == {
         "OCR_CASES": "",
+        "PROFILE": "paddle",
         "TEST_RANGE": "inference",
         "SUITE": "all",
         "GPU": "true",
@@ -265,6 +297,7 @@ def test_cpu_selection(tmp_path, paths, suite, gpu):
             [CI_TEST, "tests/test_parallel_gpu_ci.py"],
             [CI_TEST, "tests/test_parallel_gpu_ci.py"],
         ),
+        (["tests/test_gpu_ci_ddp.py"], ["tests/test_gpu_ci_ddp.py"]),
     ],
 )
 def test_cpu_exemptions_require_changed_tests(tmp_path, paths, required):
@@ -300,7 +333,8 @@ def test_cpu_exemptions_require_changed_tests(tmp_path, paths, required):
 )
 def test_outside_cpu_exemptions_keeps_gpu(tmp_path, paths):
     result = select_paths(tmp_path, paths)
-    assert result["GPU"] == "true" and "REQUIRED_TESTS" not in result
+    assert result["GPU"] == "true"
+    assert all(p in paths for p in result.get("REQUIRED_TESTS", "").split())
 
 
 @pytest.mark.parametrize(
@@ -368,6 +402,7 @@ def test_unchanged_wrapper_test_keeps_gpu(tmp_path):
     result = run_scope(tmp_path, [WRAPPER, WRAPPER_TEST], original=[WRAPPER_TEST])
     assert result == {
         "OCR_CASES": "",
+        "PROFILE": "paddle",
         "TEST_RANGE": "inference",
         "SUITE": "all",
         "GPU": "true",
@@ -408,7 +443,7 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
             ],
             "layout",
         ),
-        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], ""),
+        ([LAYOUT + "utils.py", "tests/test_layout_unknown.py"], "layout"),
         (["paddlex/inference/pipelines/layout_parsing/utils.py"], "layout"),
         (["paddlex/inference/pipelines/layout_parsing/merge_table.py"], "layout"),
         ([PIPELINE, "tests/pipelines/test_ocr.py"], "ocr"),
@@ -428,9 +463,9 @@ def test_deleting_wrapper_test_keeps_gpu(tmp_path):
             ],
             "doc_preprocessor,layout,ocr",
         ),
-        ([MODEL, "paddlex/inference/utils/official_models.py"], ""),
+        ([MODEL, "paddlex/inference/utils/official_models.py"], "doc_preprocessor,ocr"),
         ([MODEL, "paddlex/inference/models/image_classification/predictor.py"], ""),
-        ([PIPELINE, "tests/pipelines/test_unknown.py"], ""),
+        ([PIPELINE, "tests/pipelines/test_unknown.py"], "ocr"),
         ([PIPELINE, TRAIN], ""),
         (["paddlex/inference/pipelines/ocr_extra/a.py"], ""),
         (["tools/run_ocr_gpu_ci.py"], "verify"),
@@ -441,6 +476,130 @@ def test_targeted_selection(tmp_path, paths, groups):
     result = select_paths(tmp_path, paths)
     assert result["OCR_CASES"] == groups
     assert result["GPU"] == "true" and result["SUITE"] == "all"
+
+
+def test_mixed_ocr_and_inference_metadata(tmp_path):
+    tests = {
+        "tests/models/test_image_unwarping.py",
+        "tests/models/test_official_models.py",
+        "tests/test_extra_shapes.py",
+    }
+    result = select_paths(
+        tmp_path,
+        [
+            MODEL,
+            METADATA,
+            "paddlex/inference/models/__init__.py",
+            "paddlex/inference/models/engines/hpi.py",
+            "paddlex/inference/utils/official_models.py",
+            "README.md",
+            *tests,
+        ],
+    )
+    assert result["TEST_RANGE"] == "inference"
+    assert result["OCR_CASES"] == "doc_preprocessor,ocr"
+    assert result["REQUIRED_TESTS"].split() == sorted(
+        tests | {"tests/models/test_inference_metadata.py"}
+    )
+
+
+@pytest.mark.parametrize(
+    "risk",
+    [
+        "paddlex/modules/base/weight_converter.py",
+        METADATA.replace("inference_meta", "convert"),
+        "paddlex/inference/utils/launch.py",
+        "tests/test_distributed.py",
+        "paddlex/repo_apis/base/runner.py",
+        "paddlex/utils/device.py",
+        "install_pdx.py",
+        "paddlex/__init__.py",
+        "paddlex/__main__.py",
+        "paddlex/version.py",
+        "paddlex/engine.py",
+        "paddlex/repo_manager/repo.py",
+        "paddlex/utils/result_saver.py",
+        "paddlex/utils/config.py",
+        "tools/parallel_gpu_ci.sh",
+        "requirements.txt",
+    ],
+)
+@pytest.mark.parametrize("other_paths", [[], [MODEL, METADATA, "tests/test_shapes.py"]])
+def test_risk_requires_full_scope(tmp_path, risk, other_paths):
+    result = select_paths(tmp_path, [risk, *other_paths])
+    assert result["GPU"] == "true" and result["SUITE"] == "all"
+    assert not result["TEST_RANGE"] and not result["OCR_CASES"]
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        [METADATA],
+        [
+            "paddlex/inference/models/engines/hpi.py",
+            "tests/models/test_image_unwarping.py",
+        ],
+        ["tools/unknown.py"],
+        [MODEL, METADATA, "paddlex/inference/common/reader/ts_reader.py"],
+        [MODEL, "paddlex/inference/utils/io/readers.py"],
+        [MODEL, "paddlex/inference/models/semantic_segmentation/result.py"],
+    ],
+)
+def test_cross_domain_inference_uses_paddletest(tmp_path, paths):
+    result = select_paths(tmp_path, paths)
+    assert result["GPU"] == "true" and result["TEST_RANGE"] == "inference"
+    assert not result["OCR_CASES"]
+
+
+@pytest.mark.parametrize(
+    "path,scope",
+    [
+        ("paddlex/inference/pipelines/base.py", "pipeline"),
+        ("paddlex/inference/pipelines/_parallel.py", "pipeline"),
+        (
+            "paddlex/inference/pipelines/components/common/crop_image_regions.py",
+            "pipeline",
+        ),
+        ("paddlex/inference/pipelines/pp_doctranslation/result.py", "pipeline"),
+        ("paddlex/inference/models/doc_vlm/modeling/GOT_ocr_2_0.py", "inference"),
+        (
+            "paddlex/modules/instance_segmentation/dataset_checker/dataset_src/split_dataset.py",
+            "",
+        ),
+    ],
+)
+def test_shared_document_paths_do_not_use_ocr_shortcut(tmp_path, path, scope):
+    result = select_paths(tmp_path, [PIPELINE, path])
+    assert result["GPU"] == "true" and result["SUITE"] == "all"
+    assert result["TEST_RANGE"] == scope and not result["OCR_CASES"]
+
+
+def test_nightly_requires_collected_tests(tmp_path):
+    result = run_scope(
+        tmp_path, [NIGHTLY, NIGHTLY_STATUS, NIGHTLY_TEST], original=[NIGHTLY_TEST]
+    )
+    assert result["GPU"] == "false" and result["SUITE"] == "all"
+    assert result["REQUIRED_TESTS"] == NIGHTLY_TEST
+
+
+@pytest.mark.parametrize(
+    "paths", [[NIGHTLY], [NIGHTLY_TEST, NIGHTLY, ".github/workflows/gpu_v100_ci.yml"]]
+)
+def test_missing_nightly_test_or_changed_gpu_logic_keeps_full(tmp_path, paths):
+    result = select_paths(tmp_path, paths)
+    assert result["GPU"] == "true" and not result["TEST_RANGE"]
+
+
+def test_removed_and_unsafe_test_names_are_never_forwarded(tmp_path):
+    paths = [
+        MODEL,
+        "tests/test_valid.py",
+        "tests/bad name/test_input.py",
+        "tests/test_a\nGPU=false.py",
+    ]
+    result = run_scope(tmp_path, paths, original=["tests/test_old.py"])
+    assert result["REQUIRED_TESTS"] == "tests/test_valid.py"
+    assert result["GPU"] == "true" and not result["OCR_CASES"]
 
 
 def test_targeted_rename_includes_both_sides(tmp_path):
@@ -543,13 +702,16 @@ def test_gpu_container_dispatch(tmp_path, groups, expected):
         step for step in JOBS["CI_GPU"]["steps"] if step["name"] == "Run CI unittest"
     )
     assert step["env"]["OCR_CASES"] == "${{ needs.plan.outputs.ocr_cases }}"
+    assert step["env"]["PDX_CI_PROFILE"] == "${{ needs.plan.outputs.profile }}"
     assert "needs.plan.outputs.ocr_cases" not in step["run"]
+    assert "--mount" not in step["run"]
+    assert "export PADDLE_PDX_MODEL_SOURCE=bos" in step["run"]
     reporter = WORKFLOW.parents[2] / "tools/report_gpu_ci.py"
     digest = hashlib.sha256(reporter.read_bytes()).hexdigest()
     assert f'echo "{digest}  $reporter" | sha256sum --check -' in step["run"]
     assert 'python3 -I -S "$reporter" run --rm' in step["run"]
     # Run the workflow loop. Stub Docker and record the program selected by
-    # each container. Only forward OCR_CASES if it was passed with -e.
+    # each container. Only forward variables passed with -e.
     script = step["run"][step["run"].index("suites=(") :]
     # Skip the image-specific setup before the in-container dispatch.
     script = (
@@ -561,14 +723,20 @@ def test_gpu_container_dispatch(tmp_path, groups, expected):
     stub = r"""
     python3() { shift 3; docker "$@"; }
     docker() (
-        unset OCR_CASES
+        unset OCR_CASES PDX_CI_PROFILE
         while (( $# > 1 )); do
-            if [[ "$1" == -e && "$2" == OCR_CASES=* ]]; then
+            if [[ "$1" == -e && ( "$2" == OCR_CASES=* || "$2" == PDX_CI_PROFILE=* ) ]]; then
                 export "$2"
             fi
             shift
         done
         : "${OCR_CASES?missing Docker variable}"
+        : "${PDX_CI_PROFILE?missing profile}"
+        if [[ -n "$OCR_CASES" ]]; then
+            [[ "$PDX_CI_PROFILE" == paddle ]] || exit 21
+        else
+            [[ "$PDX_CI_PROFILE" == training ]] || exit 22
+        fi
         python() { :; }
         timeout() { echo "${@: -1}"; return "$STATUS"; }
         bash() { if [[ $1 == ci/ci_run.sh ]]; then echo paddletest; fi; }
@@ -581,7 +749,12 @@ def test_gpu_container_dispatch(tmp_path, groups, expected):
         return subprocess.run(
             ["bash", "-ec", stub + script],
             cwd=tmp_path,
-            env=dict(os.environ, OCR_CASES=groups, STATUS=str(status)),
+            env=dict(
+                os.environ,
+                OCR_CASES=groups,
+                PDX_CI_PROFILE="training",
+                STATUS=str(status),
+            ),
             text=True,
             capture_output=True,
         )

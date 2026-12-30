@@ -1611,7 +1611,7 @@ class PretrainedTokenizerBase(SpecialTokensMixin):
         """
         cache_dir = kwargs.pop("cache_dir", None)
         from_hf_hub = kwargs.pop("from_hf_hub", False)
-        from_aistudio = kwargs.pop("from_aistudio", False)
+        kwargs.pop("from_aistudio", None)  # Ignore the retired source option.
         subfolder = kwargs.pop("subfolder", "")
         return_tokenizer_file_dir = kwargs.pop("return_tokenizer_file_dir", False)
 
@@ -1633,8 +1633,7 @@ class PretrainedTokenizerBase(SpecialTokensMixin):
                 DeprecationWarning,
             )
         vocab_files_target = {**cls.resource_files_names, **additional_files_names}
-        # From HF Hub or AI Studio
-        if from_hf_hub or from_aistudio:
+        if from_hf_hub:
             # Only include the necessary resource files specified by the tokenizer cls
             # Deep copy to avoid modifying the class attributes
             vocab_files = copy.deepcopy(cls.resource_files_names)

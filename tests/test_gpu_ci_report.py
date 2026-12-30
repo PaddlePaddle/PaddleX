@@ -154,6 +154,98 @@ exit "$STATUS"
     assert ("sample error" in summary.read_text()) == bool(status)
 
 
+def test_interleaved_ocr_workers(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    for line in [
+        "GPU0|Running UVDoc",
+        "GPU0|Passed UVDoc in 2.8s",
+        "GPU1|Running layout_parsing",
+        "GPU0|Running PP-StructureV3",
+        "GPU1|ValueError: empty layout",
+        "GPU0|Passed PP-StructureV3 in 85.0s",
+        "GPU0 exit 0",
+        "GPU1 exit 1",
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, success = summary.getvalue().split("### GPU0")
+    assert "### OCR · exit 1" in failure
+    assert "FAIL OCR / layout_parsing" in failure and "empty layout" in failure
+    assert "PASS OCR / UVDoc" in success and "PASS OCR / PP-StructureV3" in success
+    assert "empty layout" not in success
+    output = capsys.readouterr().out
+    assert "[GPU0] Running OCR / PP-StructureV3" in output
+    assert "::error::GPU1 exited with 1 during OCR / layout_parsing" in output
+
+
+def test_ocr_worker_stopped_before_pipelines(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    report.feed("installation noise")
+    report.feed("GPU0|Running UVDoc")
+    report.feed("GPU0|RuntimeError: bad model")
+    report.feed("GPU0 exit 1")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    assert "FAIL OCR / UVDoc" in summary.getvalue()
+    assert "Container failed" not in summary.getvalue()
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1 and "bad model" in output
+    assert "::warning::" not in output and "installation noise" not in output
+    assert "GPU1" not in output
+    paddle_test = REPORT["ContainerReport"]("PaddleTest")
+    paddle_test.feed("GPU0|Running UVDoc")
+    assert paddle_test.gpus["GPU0"].first_case is None
+
+
+@pytest.mark.parametrize("peer_done", [False, True])
+def test_ocr_cancelled_worker_keeps_completed_cases(capsys, peer_done):
+    report = REPORT["ContainerReport"]("OCR")
+    for line in [
+        "installation noise",
+        "GPU0|Running PP-DocLayoutV3",
+        "GPU0|Passed PP-DocLayoutV3 in 5.0s",
+        "GPU0|Running PP-DocLayoutV4",
+        "GPU0|Passed PP-DocLayoutV4 in 6.0s",
+        "GPU1|Running layout_parsing",
+        "GPU0|Running PP-StructureV3",
+        "GPU0|Downloading weights",
+        "GPU1|ValueError: empty layout",
+    ]:
+        report.feed(line)
+    if peer_done:
+        report.feed("GPU0|Passed PP-StructureV3 in 85.0s")
+    report.feed("GPU1 exit 7")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    failure, peer = summary.getvalue().split("### GPU0 · incomplete")
+    assert "FAIL OCR / layout_parsing" in failure and "empty layout" in failure
+    assert "Container failed" not in failure
+    assert "PASS OCR / PP-DocLayoutV3" in peer and "PASS OCR / PP-DocLayoutV4" in peer
+    if peer_done:
+        assert "PASS OCR / PP-StructureV3" in peer and "| OCR | 3 | 0 | 0 |" in peer
+    else:
+        assert "UNKNOWN OCR / PP-StructureV3" in peer and "| OCR | 2 | 0 | 1 |" in peer
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1 and "::error::GPU1 exited with 7" in output
+    assert "::warning::" not in output and "installation noise" not in output
+    assert "Downloading weights" not in output and "[GPU0] Incomplete" in output
+
+
+def test_unreported_worker_exit_preserves_diagnostics(capsys):
+    report = REPORT["ContainerReport"]("OCR")
+    report.feed("GPU0|Running OCR")
+    report.feed("GPU0|last output")
+    report.feed("container stopped")
+    summary = io.StringIO()
+    report.finish(1, summary)
+    output = capsys.readouterr().out
+    assert "::warning::No exit status" in output
+    assert "::error::OCR container exited" in output and "container stopped" in output
+    assert output.index("[GPU0] Incomplete") < output.index("last output")
+    assert "UNKNOWN OCR / OCR" in summary.getvalue()
+
+
 def test_interleaved_workers(capsys):
     report = REPORT["ContainerReport"]("PaddleTest")
     for line in [
@@ -240,6 +332,20 @@ def test_missing_pipelines_does_not_blame_previous_model():
     assert "| Setup |" not in result
 
 
+def test_missing_ddp_phase_does_not_blame_completed_training():
+    result = replay(
+        [
+            MODEL + "train",
+            "+ last_status=0",
+            "ERROR: incomplete distributed training barrier",
+        ],
+        1,
+        "DDP",
+    )
+    assert "PASS DDP stages / model" in result
+    assert "FAIL Coverage / distributed phases" in result
+
+
 def test_missing_predictions_reports_coverage_instead_of_setup(capsys):
     error = "ERROR: no official predictions ran"
     result = replay([error], 1, "GPU0")
@@ -292,6 +398,35 @@ def test_setup_and_model_download_timings(monkeypatch, capsys, skip):
     assert "5.0s for 1 observed" in summary.getvalue()
 
 
+@pytest.mark.parametrize("parallel", [False, True])
+def test_preinstalled_suite_timings(monkeypatch, capsys, parallel):
+    monkeypatch.setattr(REPORT["time"], "monotonic", lambda: now)
+    now = 0
+    report = REPORT["ContainerReport"]("PaddleTest")
+    prefix = "GPU0|" if parallel else ""
+    for now, line in [
+        (1, "+ pip uninstall paddlepaddle -y"),
+        (5, "+ eval pip install --no-deps -e '.[base]'"),
+        (8, "+ eval pip install --no-deps -e '.[base]'"),
+        (12, "GPU setup: using preinstalled training suites"),
+        (12, "+ pip freeze"),
+        (15, prefix + MODEL + "train"),
+        (20, prefix + "++ last_status=0"),
+    ]:
+        report.feed(line)
+    if parallel:
+        report.feed("GPU0 exit 0")
+        report.feed("GPU1 exit 0")
+    summary = io.StringIO()
+    report.finish(0, summary)
+    for text in (summary.getvalue(), capsys.readouterr().out):
+        assert (
+            text.count("Paddle 4.0s · PaddleX 7.0s · Training suites preinstalled") == 1
+        )
+        assert "First case after 15.0s" in text
+        assert "PASS Model / model" in text
+
+
 def test_selected_cases_are_bounded_and_in_summary(capsys):
     report = REPORT["ContainerReport"]("PaddleTest")
     for line in (
@@ -311,3 +446,76 @@ def test_selected_cases_are_bounded_and_in_summary(capsys):
             and "PP-StructureV3,table_recognition" in text
         )
         assert "injected" not in text and "x" * 500 not in text
+
+
+def test_ddp_barrier_and_model_phase_times(monkeypatch, capsys):
+    monkeypatch.setattr(REPORT["time"], "monotonic", lambda: now)
+    now = 0
+    report = REPORT["ContainerReport"]("PaddleTest")
+    scope = "GPU scope: representative DDP then two single-GPU workers"
+    for now, line in [
+        (0, scope),
+        (0, "GPU DDP models: ::error::injected"),
+        (0, "GPU DDP models: " + "x" * 500),
+        (0, "GPU DDP models: PP-OCRv4_mobile_det,PP-LiteSeg-T"),
+        (1, "+ pip uninstall paddlepaddle -y"),
+        (6, "+ eval pip install --no-deps -e '.[base]'"),
+        (8, "GPU setup: using preinstalled training suites"),
+        (8, "+ pip freeze"),
+        (10, "DDP|" + MODEL + "check_dataset"),
+        (11, "DDP|+ last_status=0"),
+        (12, "DDP|" + MODEL + "train"),
+        (14, "DDP|+ last_status=1"),
+        (24, "DDP|" + MODEL + "train"),
+        (27, "DDP|+ last_status=0"),
+        (28, "DDP|" + MODEL + "evaluate"),
+        (32, "DDP|+ last_status=0"),
+        (33, "DDP exit 0"),
+        (34, "GPU0|" + MODEL + "predict"),
+        (35, "GPU1|GPU worker idle"),
+        (36, "GPU1 exit 0"),
+        (37, "GPU0|+ last_status=0"),
+        (37, "GPU0|" + MODEL + "export"),
+        (43, "GPU0|+ last_status=0"),
+        (44, "GPU0|" + PIPELINE),
+        (48, "GPU0|+ last_status=0"),
+        (49, "GPU0 exit 0"),
+    ]:
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(0, summary)
+    output = capsys.readouterr().out
+    for text in (summary.getvalue(), output):
+        assert "PP-OCRv4_mobile_det,PP-LiteSeg-T" in text
+        assert "injected" not in text and "x" * 500 not in text
+        assert "First case after 10.0s" in text
+        assert "Paddle 5.0s · PaddleX 2.0s · Training suites preinstalled" in text
+        assert "Model commands · train 5.0s · evaluate 4.0s" in text
+        assert "Model commands · predict 3.0s · export 6.0s" in text
+        assert "PASS DDP stages / model" in text
+        assert text.count("PASS Model / model") == 1
+    assert "shared setup 10s" in summary.getvalue()
+    assert "### DDP · exit 0 · 23s" in summary.getvalue()
+    assert "Retries: 1" in summary.getvalue()
+    assert "### GPU1 · exit 0 · idle" in summary.getvalue()
+    assert scope in output and "::warning::" not in output
+
+
+def test_ddp_failure_before_workers(capsys):
+    report = REPORT["ContainerReport"]("PaddleTest")
+    raw = io.BytesIO(
+        b"installation noise\nDDP|" + MODEL.encode() + b"train\n"
+        b"DDP|progress\rRuntimeError: bad collective\nDDP|++ last_status=1\nDDP exit 1\n"
+    )
+    for line in REPORT["records"](raw):
+        report.feed(line)
+    summary = io.StringIO()
+    report.finish(1, summary)
+    assert "FAIL DDP stages / model" in summary.getvalue()
+    assert "Container failed" not in summary.getvalue()
+    output = capsys.readouterr().out
+    assert output.count("::error::") == 1
+    assert "DDP exited with 1 during DDP stages / model / train" in output
+    assert "RuntimeError: bad collective" in output
+    assert "GPU0" not in output and "GPU1" not in output
+    assert "installation noise" not in output and "::warning::" not in output
