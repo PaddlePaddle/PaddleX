@@ -587,18 +587,12 @@ class LayoutBlock(object):
 
         if lines and self.direction == "vertical":
             line_heights = np.array([line.height for line in lines])
-            min_height = np.min(line_heights)
-            max_height = np.max(line_heights)
+            narrow = line_heights < np.median(line_heights) * 0.5
 
-            # if height is too large, filter out the line
-            if max_height > min_height * 2:
-                normal_height_threshold = min_height * 1.1
-                normal_height_count = np.sum(line_heights < normal_height_threshold)
-
-                # if the number of lines with height less than the threshold is less than 40%, then filter out the line
-                if normal_height_count < len(lines) * 0.4:
-                    keep_condition = line_heights <= normal_height_threshold
-                    lines = [line for line, keep in zip(lines, keep_condition) if keep]
+            # filter out lines much narrower than the others (e.g. specks, ruby),
+            # but only if they are less than 40% of the lines
+            if np.sum(narrow) < len(lines) * 0.4:
+                lines = [line for line, drop in zip(lines, narrow) if not drop]
 
         # calculate the average height of the text line
         if lines:
