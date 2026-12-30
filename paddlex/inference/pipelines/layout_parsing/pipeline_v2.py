@@ -33,9 +33,11 @@ from .layout_objects import LayoutBlock, LayoutRegion
 from .result_v2 import LayoutParsingResultV2
 from .setting import BLOCK_LABEL_MAP, BLOCK_SETTINGS, REGION_SETTINGS
 from .utils import (
+    bbox_contains,
     calculate_bbox_area,
     calculate_minimum_enclosing_bbox,
     calculate_overlap_ratio,
+    contains_custom_block,
     convert_formula_res_to_ocr_format,
     gather_imgs,
     get_bbox_intersection,
@@ -407,8 +409,22 @@ class _LayoutParsingPipelineV2(BasePipeline):
             ):
                 layout_det_res["boxes"][paragraph_title_list[0]]["label"] = "doc_title"
 
-        # Replace the OCR information of the hurdles.
+        # A line inside a nested custom block belongs to the inner block.
+        containers = set()
+        boxes = layout_det_res["boxes"]
         for overall_ocr_idx, layout_box_ids in matched_ocr_dict.items():
+            if len(layout_box_ids) > 1:
+                line = overall_ocr_res["rec_boxes"][overall_ocr_idx]
+                for idx in layout_box_ids.copy():
+                    if any(
+                        contains_custom_block(boxes[idx], boxes[j])
+                        and bbox_contains(boxes[j]["coordinate"], line)
+                        for j in layout_box_ids
+                    ):
+                        containers.add(idx)
+                        block_to_ocr_map[idx].remove(overall_ocr_idx)
+                        layout_box_ids.remove(idx)
+
             if len(layout_box_ids) > 1:
                 matched_no = 0
                 overall_ocr_box = copy.deepcopy(
@@ -475,6 +491,9 @@ class _LayoutParsingPipelineV2(BasePipeline):
 
         # use layout bbox to do ocr recognition when there is no matched ocr
         for layout_box_idx, overall_ocr_idxes in block_to_ocr_map.items():
+            # Re-running OCR on the container would duplicate the inner text.
+            if layout_box_idx in containers and not overall_ocr_idxes:
+                continue
             has_text = False
             for idx in overall_ocr_idxes:
                 if overall_ocr_res["rec_texts"][idx] != "":
