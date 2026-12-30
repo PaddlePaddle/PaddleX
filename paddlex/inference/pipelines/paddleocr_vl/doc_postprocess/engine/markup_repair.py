@@ -46,6 +46,7 @@ def _find_inline_math_end(s, start):
                 return None
             if (
                 j > start + 1
+                and not s[start + 1].isspace()
                 and s[j - 1].isspace()
                 and j + 1 < n
                 and not s[j + 1].isspace()

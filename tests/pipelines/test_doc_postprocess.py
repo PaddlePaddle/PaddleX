@@ -1824,6 +1824,27 @@ class TestPaddleOCRVLIntegration:
             if pipeline._doc_postprocessor is not None:
                 pipeline._doc_postprocessor.close()
 
+    def test_markup_repair_pairs_space_padded_inline_math(self):
+        assert (
+            markup_repair.apply(
+                "with $ d_{model} $-dimensional keys, to $ d_k $, $ d_k $ and $ d_v $ dimensions"
+            )
+            == r"with \( d_{model} \)-dimensional keys, to \( d_k \), \( d_k \) and \( d_v \) dimensions"
+        )
+        assert (
+            markup_repair.apply("$ ^{*} $Equal contribution")
+            == r"\( ^{*} \)Equal contribution"
+        )
+        assert (
+            markup_repair.apply(" $ \\mu $Ein·m $ ^{-2} $·sec $ ^{-1} $")
+            == r" \( \mu \)Ein·m \( ^{-2} \)·sec \( ^{-1} \)"
+        )
+        assert (
+            markup_repair.apply("with $d_{model}$-dimensional keys")
+            == r"with \(d_{model}\)-dimensional keys"
+        )
+        assert markup_repair.apply("costs $5 and $10") == "costs $5 and $10"
+
     def test_markup_repair_preserves_currency_and_converts_real_math(self, tmp_path):
         assert (
             markup_repair.apply("Base price $10.00 and tax $2.25.")
