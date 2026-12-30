@@ -69,39 +69,40 @@ def calculate_visual_columns(row):
     return len(row.find_all(["td", "th"]))
 
 
-def detect_table_headers(soup1, soup2, max_header_rows=5):
-    """
-    Determine how many identical rows exist at the beginning of two tables
-    """
-    rows1 = soup1.find_all("tr")
-    rows2 = soup2.find_all("tr")
-    # Check only the minimum number of rows
-    min_rows = min(len(rows1), len(rows2), max_header_rows)
-    header_rows = 0
-    headers_match = True
-    for i in range(min_rows):
-        cells1 = rows1[i].find_all(["td", "th"])
-        cells2 = rows2[i].find_all(["td", "th"])
-        if len(cells1) != len(cells2):
-            headers_match = header_rows > 0
+def _leading_header_rows(soup, limit):
+    # The cached HTML parser has no parent links. Compare by identity since
+    # a body row may have exactly the same markup as a row in the header.
+    in_head = {
+        id(row) for head in soup.find_all("thead") for row in head.find_all("tr")
+    }
+    for row in soup.find_all("tr")[:limit]:
+        cells = row.find_all(["td", "th"], recursive=False)
+        if not cells:
             break
-        # If column counts match, check if content is identical
-        match = True
+        if id(row) not in in_head and any(
+            cell.name != "th" or cell.get("scope") in ("row", "rowgroup")
+            for cell in cells
+        ):
+            break
+        yield cells
+
+
+def detect_table_headers(soup1, soup2, max_header_rows=5):
+    """Count matching explicit headers without dropping repeated data rows."""
+    header_rows = 0
+    for cells1, cells2 in zip(
+        _leading_header_rows(soup1, max_header_rows),
+        _leading_header_rows(soup2, max_header_rows),
+    ):
+        if len(cells1) != len(cells2):
+            break
         for c1, c2 in zip(cells1, cells2):
             text1 = "".join(full_to_half(c1.get_text()).split())
             text2 = "".join(full_to_half(c2.get_text()).split())
             if text1 != text2 or int(c1.get("colspan", 1)) != int(c2.get("colspan", 1)):
-                match = False
-                break
-        # Complete match, increment matched row count. Otherwise, stop matching.
-        if match:
-            header_rows += 1
-        else:
-            headers_match = header_rows > 0
-            break
-    if header_rows == 0:
-        headers_match = False
-    return header_rows, headers_match
+                return header_rows, header_rows > 0
+        header_rows += 1
+    return header_rows, header_rows > 0
 
 
 def check_rows_match(soup1, soup2):
