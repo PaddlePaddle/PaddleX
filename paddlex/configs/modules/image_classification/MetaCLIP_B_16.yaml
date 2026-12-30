@@ -1,0 +1,42 @@
+Global:
+  model: MetaCLIP_B_16
+  mode: check_dataset
+  dataset_dir: dataset/cls_flowers_examples
+  device: gpu:0
+  output: output/MetaCLIP_B_16
+
+CheckDataset:
+  convert:
+    enable: False
+    src_dataset_type: null
+  split:
+    enable: False
+    train_percent: null
+    val_percent: null
+
+Train:
+  num_classes: 102
+  epochs_iters: 20
+  batch_size: 32
+  learning_rate: 0.0003
+  # The visual checkpoint initializes the backbone, not the classifier head.
+  pretrain_weight_path: https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/MetaCLIP_B_16_pretrained.pdparams
+  warmup_steps: 5
+  resume_path: null
+  log_interval: 1
+  eval_interval: 1
+  save_interval: 1
+
+Evaluate:
+  weight_path: output/MetaCLIP_B_16/best_model/best_model.pdparams
+  log_interval: 1
+
+Export:
+  weight_path: output/MetaCLIP_B_16/best_model/best_model.pdparams
+
+Predict:
+  batch_size: 1
+  model_dir: output/MetaCLIP_B_16/inference
+  input: https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/general_image_classification_001.jpg
+  kernel_option:
+    run_mode: paddle

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 MODELS = [
+    "MetaCLIP_B_16",
     "CLIP_vit_base_patch16_224",
     "CLIP_vit_large_patch14_224",
     "ConvNeXt_tiny",
