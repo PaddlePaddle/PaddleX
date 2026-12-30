@@ -234,7 +234,9 @@ class TableLabelDecode:
         return bbox_batch_list, structure_batch_list
 
     def _get_bbox_scales(self, padding_shape, ori_shape):
-        if self.model_name == "SLANet":
+        # SLANet and SLANeXt normalise x by the image's width and y by its height;
+        # SLANet_plus normalises both axes by the padded square.
+        if self.model_name in ("SLANet", "SLANeXt_wired", "SLANeXt_wireless"):
             w, h = ori_shape
             return w, h
         else:
