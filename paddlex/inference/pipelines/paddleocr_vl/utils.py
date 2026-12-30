@@ -943,6 +943,27 @@ def find_repeating_suffix(
     return None
 
 
+def format_math_delimiters(content: str, block_label: str) -> str:
+    """Convert LaTeX math delimiters to Markdown and keep surrounding text intact."""
+
+    def replace_math(match):
+        inline, display = match.groups()
+        if inline is not None:
+            formula, delimiter = inline.strip(), "$"
+        else:
+            formula, delimiter = display.strip(), "$$"
+        if block_label == "formula_number":
+            return formula
+        return f"{delimiter}{formula}{delimiter}"
+
+    return re.sub(
+        r"\\\((.*?)\\\)|\\\[(?:\\\[)?(.*?)\\\](?:\\\])?",
+        replace_math,
+        content,
+        flags=re.DOTALL,
+    )
+
+
 def truncate_repetitive_content(
     content: str,
     line_threshold: int = 10,
