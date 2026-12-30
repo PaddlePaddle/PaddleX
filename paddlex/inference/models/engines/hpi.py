@@ -46,6 +46,21 @@ class HPIEngine(RunnerEngine):
     ) -> Optional[Tuple[LocalModelFormat, ...]]:
         return ("paddle", "onnx", "om")
 
+    def get_official_model_formats(
+        self, model_name: str, engine_config: Dict[str, Any]
+    ) -> Tuple[LocalModelFormat, ...]:
+        # UVDoc's HPI profiles only select Paddle. A cached ONNX Runtime
+        # package cannot satisfy automatic backend selection.
+        if model_name == "UVDoc":
+            if (
+                engine_config.get("auto_config", True)
+                or engine_config.get("backend") == "paddle"
+            ):
+                return ("paddle",)
+            if engine_config.get("backend") in ("onnxruntime", "openvino", "tensorrt"):
+                return ("onnx",)
+        return self.get_supported_model_formats()
+
     def prepare_config_dict(
         self,
         raw: Dict[str, Any],

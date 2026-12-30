@@ -1,0 +1,163 @@
+name: Schedule distributed GPU regression
+
+on:
+  schedule:
+    # 02:17 and 05:17 in Beijing. The second slot is for a busy first slot.
+    - cron: "17 18,21 * * *"
+
+permissions: {}
+
+concurrency:
+  group: nightly-gpu-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'PaddlePaddle/PaddleX' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      reconcile_id: ${{ steps.dispatch.outputs.reconcile_id }}
+      reconcile_attempt: ${{ steps.dispatch.outputs.reconcile_attempt }}
+      result: ${{ steps.dispatch.outputs.result }}
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # Never check out or execute repository code with this token. Only
+      # dispatch the existing, runner-approved full workflow on develop.
+      - name: Check GPU queue and dispatch distributed regression
+        id: dispatch
+        shell: python3 -I -S {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timedelta, timezone
+
+          repo = "PaddlePaddle/PaddleX"
+          workflow = "actions/workflows/gpu_v100_ci.yml"
+          full = {"event": "workflow_dispatch", "branch": "develop"}
+
+          def api(path, method="GET", **params):
+              args = ["gh", "api", "--method", method, "-H", "X-GitHub-Api-Version: 2026-03-10",
+                      f"repos/{repo}/{path}"]
+              for key, value in params.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args))
+
+          def latest(**filters):
+              runs = api(f"{workflow}/runs", per_page=1, **filters)["workflow_runs"]
+              return runs[0] if runs else None
+
+          def regression_result(run):
+              # A status publisher can fail after every test passed. Partial
+              # reruns retain jobs from earlier attempts, so take the latest
+              # execution of each test and the CI_GPU summary that covered it.
+              if run["conclusion"] != "failure":
+                  return run["conclusion"] or "unknown"
+              data = api(f"actions/runs/{run['id']}/jobs", filter="all", per_page=100)
+              jobs = data["jobs"]
+              if len(jobs) != data["total_count"] or max(
+                  (j["run_attempt"] for j in jobs), default=0
+              ) != run["run_attempt"]:
+                  return "failure"
+              attempts = {}
+              for name in ("CI_GPU", "PaddleTest GPU", "Select tests",
+                           "CPU tests (all)", "Code quality and documentation"):
+                  matches = [j for j in jobs if j["name"] == name]
+                  attempt = max((j["run_attempt"] for j in matches), default=0)
+                  latest = [j for j in matches if j["run_attempt"] == attempt]
+                  if len(latest) != 1:
+                      return "failure"
+                  job = latest[0]
+                  if (job["run_id"] != run["id"] or job["head_sha"] != run["head_sha"] or
+                          job["status"] != "completed" or job["conclusion"] != "success"):
+                      return "failure"
+                  attempts[name] = attempt
+              return "success" if attempts["CI_GPU"] == max(attempts.values()) else "failure"
+
+          def report(message):
+              print(message, flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print(message, file=summary)
+                  print(file=summary)
+
+          def link(run_id):
+              return f"[Run {run_id}](https://github.com/{repo}/actions/runs/{run_id})"
+
+          def schedule(now):
+              # Delayed cron events must not launch a long job during the day.
+              if not 2 <= now.hour < 6:
+                  return "Outside the overnight window."
+              target = os.environ["GITHUB_SHA"]
+              report(f"Target develop commit `{target}`")
+              # Match the status publisher. An older success must not suppress
+              # a retry after a later failed or cancelled full run on this SHA.
+              previous = latest(**full, head_sha=target)
+              result = None
+              if previous:
+                  if previous["head_sha"] != target:
+                      raise SystemExit("Unexpected previous regression commit")
+                  report(f"Latest regression on this commit {link(previous['id'])}")
+                  if previous["status"] == "completed":
+                      result = regression_result(previous)
+
+              # Only repair when no new run is being dispatched. Reuse this
+              # decision for the exact same attempt under the status write token.
+              def skip(message):
+                  if result:
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                          print(f"reconcile_id={previous['id']}", file=outputs)
+                          print(f"reconcile_attempt={previous['run_attempt']}", file=outputs)
+                          print(f"result={result}", file=outputs)
+                  return message
+
+              if result == "success":
+                  return skip("This commit already passed distributed regression.")
+
+              # A failed or cancelled dispatch can retry the next night. Do
+              # not consume both slots on a broken revision or override a cancel.
+              midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+              since = midnight.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              recent = latest(**full, created=f">={since}")
+              if recent:
+                  return skip(f"Already dispatched tonight. See {link(recent['id'])}.")
+
+              # Filter on the server so a long-running PR cannot fall off page one.
+              for status in ("requested", "waiting", "pending", "queued", "in_progress"):
+                  busy = latest(status=status)
+                  if busy:
+                      return skip(f"Deferring to {link(busy['id'])} ({status}).")
+
+              if api("git/ref/heads/develop")["object"]["sha"] != target:
+                  return "Develop advanced. Defer to the next slot."
+
+              # Dispatch once. The GPU workflow checks out and verifies its
+              # event SHA. Also detect a branch update racing the dispatch.
+              run_id = api(f"{workflow}/dispatches", "POST", ref="develop")["workflow_run_id"]
+              report(f"Distributed regression {link(run_id)}")
+              run = api(f"actions/runs/{run_id}")
+              actual = run["head_sha"]
+              report(f"Dispatched commit `{actual}`")
+              if run["event"] != "workflow_dispatch" or run["head_branch"] != "develop" or actual != target:
+                  raise SystemExit("Dispatched revision differs from the scheduled develop commit.")
+              return "Track the GPU result in the linked regression run."
+
+          if __name__ == "__main__":
+              beijing = timezone(timedelta(hours=8))
+              report(schedule(datetime.now(beijing)))
+
+  reconcile:
+    if: needs.dispatch.outputs.reconcile_id != ''
+    needs: dispatch
+    permissions:
+      actions: read
+      statuses: write
+    uses: ./.github/workflows/nightly_gpu_status.yml
+    with:
+      reconcile_id: ${{ needs.dispatch.outputs.reconcile_id }}
+      reconcile_attempt: ${{ needs.dispatch.outputs.reconcile_attempt }}
+      result: ${{ needs.dispatch.outputs.result }}

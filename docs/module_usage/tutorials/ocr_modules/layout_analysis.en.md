@@ -77,7 +77,7 @@ This method does not depend on OCR or extra models and works best for multi-line
 
 In PaddleOCR-VL, `layout_shape_mode="rect"` uses axis-aligned crops. When formula rows are tilted, a crop can include strokes from an adjacent row. Use `auto` to let the pipeline crop along quadrilaterals when available.
 
-<b>Note: </b>The official models would be downloaded from HuggingFace by default. PaddleX also supports specifying the preferred source by setting the environment variable `PADDLE_PDX_MODEL_SOURCE`. The supported values are `huggingface`, `aistudio`, `bos`, and `modelscope`. For example, to prioritize using `bos`, set: `PADDLE_PDX_MODEL_SOURCE="bos"`.
+<b>Note:</b> PaddleX tries Hugging Face first when downloading official models. Set `PADDLE_PDX_MODEL_SOURCE` to `huggingface`, `modelscope`, or `bos` to choose the preferred source. For example, set `PADDLE_PDX_MODEL_SOURCE=bos` to try BOS first.
 
 <details><summary>👉 <b>After running, the result is: (Click to expand)</b></summary>
 

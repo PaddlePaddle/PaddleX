@@ -116,15 +116,13 @@ def set_env_for_device(device):
 
 @function_requires_deps("paddlepaddle")
 def set_env_for_device_type(device_type):
-    paddle = import_paddle()
-
     def _set(envs):
         for key, val in envs.items():
             os.environ[key] = val
             logging.debug(f"{key} has been set to {val}.")
 
-    # XXX: is_compiled_with_rocm() must be True on dcu platform ?
-    if device_type.lower() == "dcu" and paddle.is_compiled_with_rocm():
+    # Launchers only need the Paddle runtime for the DCU build check.
+    if device_type.lower() == "dcu" and import_paddle().is_compiled_with_rocm():
         envs = {"FLAGS_conv_workspace_size_limit": "2000"}
         _set(envs)
     if device_type.lower() == "npu":

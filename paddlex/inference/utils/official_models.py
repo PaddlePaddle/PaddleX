@@ -27,12 +27,8 @@ import huggingface_hub.utils as hf_hub_utils
 
 hf_hub.logging.set_verbosity_error()
 
-import requests
-
-os.environ["AISTUDIO_LOG"] = "critical"
 import modelscope
-from aistudio_sdk.errors import NotExistError
-from aistudio_sdk.snapshot_download import snapshot_download as aistudio_download
+import requests
 
 from ...utils import logging
 
@@ -559,6 +555,14 @@ ONNX_SUPPORTED_MODELS: Set[str] = {
 }
 
 
+# Grid-output models must not share packages or caches with image-output models.
+_VERSIONED_PACKAGES = {
+    "UVDoc": "UVDoc_grid_v1",
+    "UVDoc_onnx": "UVDoc_grid_v1_onnx",
+}
+_ORIGINAL_PACKAGES = {v: k for k, v in _VERSIONED_PACKAGES.items()}
+
+
 def _canonical_download_support_name(model_name: str) -> str:
     if model_name in {"PaddleOCR-VL", "PaddleOCR-VL-0.9B"}:
         return "PaddleOCR-VL-0.9B"
@@ -701,6 +705,7 @@ class _BaseModelHoster(ABC):
         return model_name
 
     def supports_model(self, model_name):
+        model_name = _ORIGINAL_PACKAGES.get(model_name, model_name)
         if model_name in self.model_list:
             return True
         return self._strip_repo_suffix(model_name) in self.model_list
@@ -849,45 +854,11 @@ class _ModelScopeModelHoster(_BaseModelHoster):
         return _modelscope_is_model_package_not_found_error(exc)
 
 
-class _AIStudioModelHoster(_BaseModelHoster):
-    model_list = OCR_MODELS
-    alias = "aistudio"
-    healthcheck_url = "https://aistudio.baidu.com"
-
-    def _download(self, model_name, save_dir):
-        def _clone(local_dir):
-            if "PaddleOCR-VL" in model_name:
-                aistudio_download(
-                    repo_id=f"PaddlePaddle/{model_name}", local_dir=local_dir
-                )
-            else:
-                aistudio_download(repo_id=f"PaddleX/{model_name}", local_dir=local_dir)
-
-        if os.path.exists(save_dir):
-            _clone(save_dir)
-        else:
-            with tempfile.TemporaryDirectory() as td:
-                temp_dir = os.path.join(td, "temp_dir")
-                _clone(temp_dir)
-                shutil.move(temp_dir, save_dir)
-
-    def is_model_package_not_found_error(self, exc: Exception) -> bool:
-        for current in _iter_exception_chain(exc):
-            if isinstance(current, NotExistError):
-                return True
-            if isinstance(current, requests.HTTPError):
-                response = current.response
-                if response is not None and response.status_code == 404:
-                    return True
-        return False
-
-
 class _ModelManager:
     model_list = ALL_MODELS
     _save_dir = Path(CACHE_DIR) / "official_models"
     hoster_candidates = [
         _HuggingFaceModelHoster,
-        _AIStudioModelHoster,
         _ModelScopeModelHoster,
         _BosModelHoster,
     ]
@@ -923,7 +894,11 @@ class _ModelManager:
                     hosters.append(hoster_cls(self._save_dir))
         if len(hosters) == 0:
             logging.warning(
-                f"No model hoster is available! Please check your network connection to one of the following model hoster: HuggingFace ({_HuggingFaceModelHoster.healthcheck_url}), ModelScope ({_ModelScopeModelHoster.healthcheck_url}), AIStudio ({_AIStudioModelHoster.healthcheck_url}), or BOS ({_BosModelHoster.healthcheck_url}). Otherwise, only local models can be used."
+                "No model hoster is available! Please check your network connection to "
+                f"HuggingFace ({_HuggingFaceModelHoster.healthcheck_url}), "
+                f"ModelScope ({_ModelScopeModelHoster.healthcheck_url}), "
+                f"or BOS ({_BosModelHoster.healthcheck_url}). "
+                "Otherwise, only local models can be used."
             )
         return hosters
 
@@ -942,7 +917,9 @@ class _ModelManager:
         for candidate_name in model_names:
             if "PaddleOCR-VL" in candidate_name:
                 candidate_name = candidate_name.replace("-0.9B", "")
-            resolved_names.append(candidate_name)
+            resolved_names.append(
+                _VERSIONED_PACKAGES.get(candidate_name, candidate_name)
+            )
 
         model_dir = None
         for candidate_name in resolved_names:
