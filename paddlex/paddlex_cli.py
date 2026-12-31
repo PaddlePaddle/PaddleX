@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import create_pipeline
 from .constants import MODEL_FILE_PREFIX
 from .inference.models.utils.model_paths import get_model_paths
@@ -44,6 +46,20 @@ from .utils.env import (
 from .utils.install import install_packages, uninstall_packages
 from .utils.interactive_get_pipeline import interactive_get_pipeline
 from .utils.pipeline_arguments import PIPELINE_ARGUMENTS
+
+
+def _parse_pipeline_config(value):
+    try:
+        config = yaml.safe_load(value)
+    except yaml.YAMLError as e:
+        raise argparse.ArgumentTypeError(f"Invalid --pipeline_config YAML: {e}") from e
+    if not isinstance(config, dict):
+        raise argparse.ArgumentTypeError("--pipeline_config must parse to a mapping.")
+    if not config.get("pipeline_name"):
+        raise argparse.ArgumentTypeError(
+            "--pipeline_config must contain a 'pipeline_name' field."
+        )
+    return config
 
 
 def args_cfg():
@@ -119,6 +135,12 @@ def args_cfg():
     ################# pipeline predict #################
     pipeline_group.add_argument(
         "--pipeline", type=str, help="Name of the pipeline to execute for prediction."
+    )
+    pipeline_group.add_argument(
+        "--pipeline_config",
+        type=_parse_pipeline_config,
+        default=None,
+        help="Inline pipeline configuration in YAML/JSON format.",
     )
     pipeline_group.add_argument(
         "--input",
@@ -203,14 +225,19 @@ def args_cfg():
 
     # Parse known arguments to get the pipeline name
     args, remaining_args = parser.parse_known_args()
+    if args.pipeline is not None and args.pipeline_config is not None:
+        parser.error("`--pipeline` and `--pipeline_config` cannot be used together.")
+
     pipeline = args.pipeline
+    pipeline_config = args.pipeline_config
     pipeline_args = []
 
-    if (
-        not (args.install is not None or args.serve or args.paddle2onnx)
-        and pipeline is not None
+    if not (args.install is not None or args.serve or args.paddle2onnx) and (
+        pipeline is not None or pipeline_config is not None
     ):
-        if os.path.isfile(pipeline):
+        if pipeline_config is not None:
+            pipeline_name = pipeline_config["pipeline_name"]
+        elif os.path.isfile(pipeline):
             pipeline_name = load_pipeline_config(pipeline)["pipeline_name"]
         else:
             pipeline_name = pipeline
@@ -487,11 +514,13 @@ def pipeline_predict(
     save_path,
     use_hpip,
     hpi_config,
+    pipeline_config=None,
     **pipeline_args,
 ):
     """pipeline predict"""
     pipeline = create_pipeline(
         pipeline=pipeline,
+        config=pipeline_config,
         engine=engine,
         device=device,
         use_hpip=use_hpip,
@@ -504,14 +533,17 @@ def pipeline_predict(
             res.save_all(save_path=save_path)
 
 
-def serve(pipeline, *, engine, device, use_hpip, hpi_config, host, port):
+def serve(
+    pipeline, *, engine, device, use_hpip, hpi_config, host, port, pipeline_config=None
+):
     try:
         from .inference.serving.basic_serving import create_pipeline_app, run_server
     except RuntimeError:
         logging.error("Failed to load the serving module", exc_info=True)
         sys.exit(1)
 
-    pipeline_config = load_pipeline_config(pipeline)
+    if pipeline_config is None:
+        pipeline_config = load_pipeline_config(pipeline)
     try:
         pipeline = create_pipeline(
             config=pipeline_config,
@@ -626,6 +658,7 @@ def main():
     elif args.serve:
         serve(
             args.pipeline,
+            pipeline_config=args.pipeline_config,
             engine=args.engine,
             device=args.device,
             use_hpip=args.use_hpip or None,
@@ -664,6 +697,7 @@ def main():
                     args.save_path,
                     use_hpip=args.use_hpip or None,
                     hpi_config=args.hpi_config,
+                    pipeline_config=args.pipeline_config,
                     **pipeline_args_dict,
                 )
             except Exception:
