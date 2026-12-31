@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import base64
+import json
 import time
 from abc import ABC, abstractmethod
 from typing import List
+
+import numpy as np
 
 from paddlex.utils import logging
 
@@ -27,6 +30,7 @@ if is_dep_available("langchain-text-splitters"):
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 if is_dep_available("langchain-community"):
     from langchain_community import vectorstores
+    from langchain_community.docstore.in_memory import InMemoryDocstore
     from langchain_community.vectorstores import FAISS
 
 
@@ -159,12 +163,31 @@ class BaseRetriever(ABC, metaclass=AutoRegisterABCMetaClass):
         if vectorstore is None:
             vectorstore = self.VECTOR_STORE_PREFIX
         else:
-            vectorstore = self.encode_vector_store(vectorstore.serialize_to_bytes())
+            import faiss
+
+            index_bytes = faiss.serialize_index(vectorstore.index).tobytes()
+            docstore_dict = {
+                doc_id: {
+                    "page_content": doc.page_content,
+                    "metadata": doc.metadata,
+                }
+                for doc_id, doc in vectorstore.docstore._dict.items()
+            }
+            payload = {
+                "format": "json_faiss_v1",
+                "index": base64.b64encode(index_bytes).decode("ascii"),
+                "docstore": docstore_dict,
+                "index_to_docstore_id": {
+                    str(k): v for k, v in vectorstore.index_to_docstore_id.items()
+                },
+            }
+            raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            vectorstore = self.encode_vector_store(raw_bytes)
         return vectorstore
 
     def decode_vector_store_from_bytes(self, vectorstore: str) -> "FAISS":
         """
-        Decode a vector store from bytes according to the specified API type.
+        Decode a vector store from bytes without using unsafe pickle deserialization.
 
         Args:
             vectorstore (str): The serialized vector store string.
@@ -174,23 +197,54 @@ class BaseRetriever(ABC, metaclass=AutoRegisterABCMetaClass):
 
         Raises:
             ValueError: If the retrieved vector store is not for PaddleX
-            or if an unsupported API type is specified.
+            or has an invalid/unsupported payload.
         """
         if not self.is_vector_store(vectorstore):
             raise ValueError("The retrieved vectorstore is not for PaddleX.")
 
-        vectorstore = self.decode_vector_store(vectorstore)
+        raw_bytes = self.decode_vector_store(vectorstore)
 
-        if vectorstore == b"":
+        if raw_bytes == b"":
             logging.warning("The retrieved vectorstore is empty,will empty vector.")
             return None
 
-        vector = vectorstores.FAISS.deserialize_from_bytes(
-            vectorstore,
-            embeddings=self.embedding,
-            allow_dangerous_deserialization=True,
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise ValueError(
+                "Invalid or unsupported vectorstore payload; pickle-serialized "
+                "vector stores are no longer accepted."
+            ) from e
+
+        if not isinstance(payload, dict) or payload.get("format") != "json_faiss_v1":
+            raise ValueError("Invalid or unsupported vectorstore payload format.")
+
+        try:
+            import faiss
+
+            index_bytes = base64.b64decode(payload["index"])
+            index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+            docstore = InMemoryDocstore(
+                {
+                    doc_id: Document(
+                        page_content=doc_data["page_content"],
+                        metadata=doc_data.get("metadata", {}),
+                    )
+                    for doc_id, doc_data in payload["docstore"].items()
+                }
+            )
+            index_to_docstore_id = {
+                int(k): v for k, v in payload["index_to_docstore_id"].items()
+            }
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError("Malformed vectorstore payload.") from e
+
+        return vectorstores.FAISS(
+            embedding_function=self.embedding,
+            index=index,
+            docstore=docstore,
+            index_to_docstore_id=index_to_docstore_id,
         )
-        return vector
 
     def similarity_retrieval(
         self,
