@@ -205,6 +205,13 @@ class _LayoutParsingPipelineV2(BasePipeline):
             self.table_recognition_pipeline = self.create_pipeline(
                 table_recognition_config,
             )
+            table_inner = getattr(
+                self.table_recognition_pipeline,
+                "_pipeline",
+                self.table_recognition_pipeline,
+            )
+            if getattr(table_inner, "general_ocr_pipeline", None) is None:
+                table_inner.general_ocr_pipeline = self.general_ocr_pipeline
 
         if self.use_formula_recognition:
             formula_recognition_config = config.get("SubPipelines", {}).get(
