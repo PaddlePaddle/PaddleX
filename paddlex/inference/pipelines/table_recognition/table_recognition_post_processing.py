@@ -325,7 +325,10 @@ def get_table_recognition_res(
     crop_start_point = [table_box[0][0], table_box[0][1]]
     img_shape = overall_ocr_res["doc_preprocessor_res"]["output_img"].shape[0:2]
 
-    if len(table_structure_pred["bbox"]) == 0 or len(table_ocr_pred["rec_boxes"]) == 0:
+    ocr_texts_res = (
+        cells_texts_list if use_table_cells_ocr_results else table_ocr_pred["rec_texts"]
+    )
+    if len(table_structure_pred["bbox"]) == 0 or len(ocr_texts_res) == 0:
         pred_html = " ".join(list(table_structure_pred["structure"]))
         if len(table_structure_pred["bbox"]) != 0:
             convert_table_structure_pred_bbox(
@@ -346,16 +349,15 @@ def get_table_recognition_res(
     structures = table_structure_pred["structure"]
     cell_box_list = table_structure_pred["cell_box_list"]
 
-    if use_table_cells_ocr_results == True:
-        ocr_dt_boxes = cell_box_list
-        ocr_texts_res = cells_texts_list
+    if use_table_cells_ocr_results:
+        # Each crop already has one text in cell order, even if boxes coincide.
+        matched_index = {i: [i] for i in range(len(ocr_texts_res))}
     else:
-        ocr_dt_boxes = table_ocr_pred["rec_boxes"]
-        ocr_texts_res = table_ocr_pred["rec_texts"]
-
-    matched_index = match_table_and_ocr(
-        cell_box_list, ocr_dt_boxes, cell_sort_by_y_projection=cell_sort_by_y_projection
-    )
+        matched_index = match_table_and_ocr(
+            cell_box_list,
+            table_ocr_pred["rec_boxes"],
+            cell_sort_by_y_projection=cell_sort_by_y_projection,
+        )
     pred_html = get_html_result(matched_index, ocr_texts_res, structures)
 
     single_img_res = {
