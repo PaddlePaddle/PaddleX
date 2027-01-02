@@ -69,6 +69,8 @@ class SingleTableRecognitionResult(BaseCVResult, HtmlMixin, XlsxMixin):
         data["cell_box_list"] = self["cell_box_list"]
         data["pred_html"] = self["pred_html"]
         data["table_ocr_pred"] = self["table_ocr_pred"]
+        if "table_type" in self:
+            data["table_type"] = self["table_type"]
         return JsonMixin._to_str(data, *args, **kwargs)
 
     def _to_json(self, *args, **kwargs) -> Dict[str, str]:
@@ -86,6 +88,8 @@ class SingleTableRecognitionResult(BaseCVResult, HtmlMixin, XlsxMixin):
         data["cell_box_list"] = self["cell_box_list"]
         data["pred_html"] = self["pred_html"]
         data["table_ocr_pred"] = self["table_ocr_pred"]
+        if "table_type" in self:
+            data["table_type"] = self["table_type"]
         return JsonMixin._to_json(data, *args, **kwargs)
 
 

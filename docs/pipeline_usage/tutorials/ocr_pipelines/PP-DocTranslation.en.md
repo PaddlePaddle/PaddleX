@@ -1316,6 +1316,7 @@ After executing the above code, you will obtain the parsed results of the origin
             - `rec_polys`: `(List[numpy.ndarray])` A list of detection boxes for cells
             - `rec_texts`: `(List[str])` Recognition results for cells
             - `rec_scores`: `(List[float])` Recognition confidence scores for cells
+        - `table_type`: `(str)` The branch that the table classifier selected: `wired_table` or `wireless_table`
 - `rec_boxes`: `(numpy.ndarray)` An array of rectangular bounding boxes for detection, with a shape of (n, 4) and dtype of int16. Each row represents a rectangle.
 
 - Calling the `save_to_json()` method will save the above content to the specified `save_path`. If a directory is specified, the saved path will be `save_path/{your_img_basename}_res.json`. If a file is specified, it will be saved directly to that file. Since JSON files do not support saving numpy arrays, the `numpy.array` type will be converted to a list format.
