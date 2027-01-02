@@ -1119,6 +1119,7 @@ class _TableRecognitionPipelineV2(BasePipeline):
                 for idx in match_idx_list:
                     neighbor_text += overall_ocr_res["rec_texts"][idx] + "; "
         single_table_recognition_res["neighbor_texts"] = neighbor_text
+        single_table_recognition_res["table_type"] = table_cls_result
         return single_table_recognition_res
 
     def predict(
